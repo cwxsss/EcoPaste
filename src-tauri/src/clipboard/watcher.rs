@@ -130,6 +130,22 @@ pub async fn persist_and_notify(
     item: &ClipboardItem,
     source_app: Option<&ClipboardApp>,
 ) -> crate::core::Result<UpsertResult> {
+    persist_and_notify_with_event_id(app, pool, item, source_app, None, None).await
+}
+
+/// Persist a clipboard item and optionally identify the originating OS copy event.
+///
+/// Manual reads and restore flows intentionally omit the event id. The Windows
+/// live-sync bridge only accepts events carrying this id, so UI refresh events
+/// cannot accidentally be uploaded as a new desktop copy.
+async fn persist_and_notify_with_event_id(
+    app: &AppHandle,
+    pool: &SqlitePool,
+    item: &ClipboardItem,
+    source_app: Option<&ClipboardApp>,
+    event_id: Option<&str>,
+    event_timestamp: Option<i64>,
+) -> crate::core::Result<UpsertResult> {
     let mut item_to_write = item.clone();
     if let Some(src) = source_app {
         match upsert_app(pool, src).await {
@@ -148,6 +164,8 @@ pub async fn persist_and_notify(
             "id": result.id,
             "kind": item_to_write.kind,
             "deduplicated": result.deduplicated,
+            "eventId": event_id,
+            "eventTimestamp": event_timestamp,
         }),
     ) {
         log::warn!("emit {CLIPBOARD_UPDATED_EVENT} failed: {err}");
@@ -336,9 +354,22 @@ impl ClipboardHandler for ClipboardChangeHandler {
 
         // 入库与 emit 交给异步运行时；只移动 Send 数据，不碰平台句柄。
         let app = self.app.clone();
+        // Generate the identity at notification time so async DB work cannot
+        // reorder A -> B -> A into a different live-sync sequence.
+        let event_id = uuid::Uuid::new_v4().to_string();
+        let event_timestamp = Utc::now().timestamp_millis();
         tauri::async_runtime::spawn(async move {
             let pool = app.state::<crate::db::DatabaseState>().pool().await;
-            if let Err(err) = persist_and_notify(&app, &pool, &item, source_app.as_ref()).await {
+            if let Err(err) = persist_and_notify_with_event_id(
+                &app,
+                &pool,
+                &item,
+                source_app.as_ref(),
+                Some(&event_id),
+                Some(event_timestamp),
+            )
+            .await
+            {
                 log::error!("clipboard watcher: persist failed: {err}");
             }
         });

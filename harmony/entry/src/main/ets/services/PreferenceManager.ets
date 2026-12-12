@@ -6,19 +6,14 @@ export interface WebDavConfig {
   username: string;
   password: string;
   remoteDir: string;
-  autoSync: boolean;
-  backgroundSync: boolean;
-  notificationSync: boolean;
 }
 
+// 沿用已有账户和目录，旧版常驻开关保留在原存储中，不再触发后台同步。
 const PREF_NAME = 'ecopaste_preferences';
 const KEY_ENDPOINT = 'webdav_endpoint';
 const KEY_USERNAME = 'webdav_username';
 const KEY_PASSWORD = 'webdav_password';
 const KEY_REMOTE_DIR = 'webdav_remote_dir';
-const KEY_AUTO_SYNC = 'auto_sync';
-const KEY_BG_SYNC = 'bg_sync';
-const KEY_NOTIFICATION_SYNC = 'notification_sync';
 
 export class PreferenceManager {
   private static instance: PreferenceManager | null = null;
@@ -32,10 +27,8 @@ export class PreferenceManager {
   }
 
   public async init(context: common.Context): Promise<void> {
-    try {
+    if (!this.pref) {
       this.pref = await preferences.getPreferences(context, PREF_NAME);
-    } catch (err) {
-      console.error('PreferenceManager init failed:', JSON.stringify(err));
     }
   }
 
@@ -45,10 +38,7 @@ export class PreferenceManager {
         endpoint: '',
         username: '',
         password: '',
-        remoteDir: '/EcoPaste/',
-        autoSync: true,
-        backgroundSync: true,
-        notificationSync: true
+        remoteDir: '/EcoPaste/'
       };
     }
 
@@ -56,33 +46,24 @@ export class PreferenceManager {
     const username = (await this.pref.get(KEY_USERNAME, '')) as string;
     const password = (await this.pref.get(KEY_PASSWORD, '')) as string;
     const remoteDir = (await this.pref.get(KEY_REMOTE_DIR, '/EcoPaste/')) as string;
-    const autoSync = (await this.pref.get(KEY_AUTO_SYNC, true)) as boolean;
-    const backgroundSync = (await this.pref.get(KEY_BG_SYNC, true)) as boolean;
-    const notificationSync = (await this.pref.get(KEY_NOTIFICATION_SYNC, true)) as boolean;
 
     return {
       endpoint,
       username,
       password,
-      remoteDir,
-      autoSync,
-      backgroundSync,
-      notificationSync
+      remoteDir
     };
   }
 
   public async saveConfig(config: WebDavConfig): Promise<void> {
     if (!this.pref) {
-      return;
+      throw new Error('无法保存配置，请重新打开应用');
     }
 
     await this.pref.put(KEY_ENDPOINT, config.endpoint);
     await this.pref.put(KEY_USERNAME, config.username);
     await this.pref.put(KEY_PASSWORD, config.password);
     await this.pref.put(KEY_REMOTE_DIR, config.remoteDir);
-    await this.pref.put(KEY_AUTO_SYNC, config.autoSync);
-    await this.pref.put(KEY_BG_SYNC, config.backgroundSync);
-    await this.pref.put(KEY_NOTIFICATION_SYNC, config.notificationSync);
     await this.pref.flush();
   }
 }

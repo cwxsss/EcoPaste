@@ -5,9 +5,12 @@ echo ===================================================
 echo   EcoPaste HarmonyOS HAP Build Tool
 echo ===================================================
 
-set "DEVECO_DIR=E:\software\DevEco Studio"
-if not exist "%DEVECO_DIR%" (
-    echo [ERROR] DevEco Studio not found at %DEVECO_DIR%
+set "DEVECO_DIR="
+if defined DEVECO_HOME if exist "%DEVECO_HOME%\tools\hvigor\bin\hvigorw.bat" set "DEVECO_DIR=%DEVECO_HOME%"
+if not defined DEVECO_DIR if defined DEVECO_SDK_HOME for %%D in ("%DEVECO_SDK_HOME%\..") do if exist "%%~fD\tools\hvigor\bin\hvigorw.bat" set "DEVECO_DIR=%%~fD"
+if not defined DEVECO_DIR for /d %%D in ("D:\DevEco\DevEco Studio*" "E:\DevEnv\deveco-sdk\DevEco*" "E:\software\DevEco Studio*") do if not defined DEVECO_DIR if exist "%%~fD\tools\hvigor\bin\hvigorw.bat" set "DEVECO_DIR=%%~fD"
+if not defined DEVECO_DIR (
+    echo [ERROR] DevEco Studio not found. Set DEVECO_HOME to its installation directory.
     pause
     exit /b 1
 )
@@ -18,7 +21,7 @@ set "DEVECO_SDK_HOME=%DEVECO_DIR%\sdk"
 set "PATH=%DEVECO_DIR%\jbr\bin;%DEVECO_DIR%\tools\node;%PATH%"
 
 set "SRC_DIR=%~dp0"
-set "BUILD_DIR=D:\EcoPaste_Harmony_Project"
+set "BUILD_DIR=D:\EcoPaste_Harmony_Project\build-%RANDOM%-%RANDOM%"
 
 set "DO_BUMP=1"
 for %%a in (%*) do (
@@ -29,7 +32,7 @@ if "%DO_BUMP%"=="1" (
     echo [1/5] Auto-incrementing HarmonyOS version...
     call node "%SRC_DIR%bump_version.cjs" %*
 ) else (
-    echo [1/5] Skipping version bump (--no-bump)
+    echo [1/5] Skipping version bump (--no-bump^)
 )
 
 for /f "delims=" %%v in ('node "%SRC_DIR%bump_version.cjs" --get') do set "APP_VERSION=%%v"
@@ -39,11 +42,12 @@ echo Target Version: v%APP_VERSION% (versionCode: %APP_CODE%)
 
 echo.
 echo [2/5] Syncing source files to ASCII workspace: %BUILD_DIR% ...
-if exist "%BUILD_DIR%\entry\build" rd /s /q "%BUILD_DIR%\entry\build"
-robocopy "%SRC_DIR:~0,-1%" "%BUILD_DIR%" /E /XD .hvigor build /XF *.log build_hap.bat >nul
+if exist "%BUILD_DIR%" exit /b 1
+robocopy "%SRC_DIR:~0,-1%" "%BUILD_DIR%" /E /XD .hvigor build /XF *.log *.hap *.app build_hap.bat local.properties >nul
+if errorlevel 8 exit /b 1
 
 if not exist "%BUILD_DIR%\local.properties" (
-    echo sdk.dir=E:/software/DevEco Studio/sdk > "%BUILD_DIR%\local.properties"
+    echo sdk.dir=%DEVECO_SDK_HOME:\=/% > "%BUILD_DIR%\local.properties"
 )
 
 cd /d "%BUILD_DIR%"
@@ -57,9 +61,16 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if exist "%BUILD_DIR%\entry\build\default\outputs\default\app\entry-default.hap" (
-    copy /y "%BUILD_DIR%\entry\build\default\outputs\default\app\entry-default.hap" "%SRC_DIR%EcoPaste-HarmonyOS-v%APP_VERSION%-debug.hap" >nul
+set "DEBUG_HAP="
+if exist "%BUILD_DIR%\entry\build\default\outputs\default\app\entry-default.hap" set "DEBUG_HAP=%BUILD_DIR%\entry\build\default\outputs\default\app\entry-default.hap"
+if not defined DEBUG_HAP if exist "%BUILD_DIR%\entry\build\default\outputs\default\entry-default-unsigned.hap" set "DEBUG_HAP=%BUILD_DIR%\entry\build\default\outputs\default\entry-default-unsigned.hap"
+if defined DEBUG_HAP (
+    copy /y "%DEBUG_HAP%" "%SRC_DIR%EcoPaste-HarmonyOS-v%APP_VERSION%-debug.hap" >nul
     echo [SUCCESS] Debug HAP generated: %SRC_DIR%EcoPaste-HarmonyOS-v%APP_VERSION%-debug.hap
+ ) else (
+    echo [ERROR] Debug HAP was not found under %BUILD_DIR%\entry\build\default\outputs\default
+    cd /d "%SRC_DIR%"
+    exit /b 1
 )
 
 echo.
@@ -71,17 +82,26 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if exist "%BUILD_DIR%\entry\build\default\outputs\default\app\entry-default.hap" (
-    copy /y "%BUILD_DIR%\entry\build\default\outputs\default\app\entry-default.hap" "%SRC_DIR%EcoPaste-HarmonyOS-v%APP_VERSION%-release.hap" >nul
-    copy /y "%BUILD_DIR%\entry\build\default\outputs\default\app\entry-default.hap" "%SRC_DIR%EcoPaste-HarmonyOS-v%APP_VERSION%.hap" >nul
-    copy /y "%BUILD_DIR%\entry\build\default\outputs\default\app\entry-default.hap" "%SRC_DIR%EcoPaste-HarmonyOS-latest.hap" >nul
+set "RELEASE_HAP="
+if exist "%BUILD_DIR%\entry\build\default\outputs\default\app\entry-default.hap" set "RELEASE_HAP=%BUILD_DIR%\entry\build\default\outputs\default\app\entry-default.hap"
+if not defined RELEASE_HAP if exist "%BUILD_DIR%\entry\build\default\outputs\default\entry-default-unsigned.hap" set "RELEASE_HAP=%BUILD_DIR%\entry\build\default\outputs\default\entry-default-unsigned.hap"
+if defined RELEASE_HAP (
+    copy /y "%RELEASE_HAP%" "%SRC_DIR%EcoPaste-HarmonyOS-v%APP_VERSION%-release.hap" >nul
+    copy /y "%RELEASE_HAP%" "%SRC_DIR%EcoPaste-HarmonyOS-v%APP_VERSION%.hap" >nul
+    copy /y "%RELEASE_HAP%" "%SRC_DIR%EcoPaste-HarmonyOS-latest.hap" >nul
     echo [SUCCESS] Release HAP generated: %SRC_DIR%EcoPaste-HarmonyOS-v%APP_VERSION%-release.hap
     echo [SUCCESS] Default HAP generated: %SRC_DIR%EcoPaste-HarmonyOS-v%APP_VERSION%.hap
     echo [SUCCESS] Latest HAP link updated: %SRC_DIR%EcoPaste-HarmonyOS-latest.hap
+ ) else (
+    echo [ERROR] Release HAP was not found under %BUILD_DIR%\entry\build\default\outputs\default
+    cd /d "%SRC_DIR%"
+    exit /b 1
 )
 
-if exist "%BUILD_DIR%\build\outputs\default\EcoPaste_Harmony_Project-default-unsigned.app" (
-    copy /y "%BUILD_DIR%\build\outputs\default\EcoPaste_Harmony_Project-default-unsigned.app" "%SRC_DIR%EcoPaste-HarmonyOS-v%APP_VERSION%.app" >nul
+set "APP_PATH="
+for %%F in ("%BUILD_DIR%\build\outputs\default\*.app") do if not defined APP_PATH if exist "%%~fF" set "APP_PATH=%%~fF"
+if defined APP_PATH (
+    copy /y "%APP_PATH%" "%SRC_DIR%EcoPaste-HarmonyOS-v%APP_VERSION%.app" >nul
     echo [SUCCESS] Release APP generated: %SRC_DIR%EcoPaste-HarmonyOS-v%APP_VERSION%.app
 )
 

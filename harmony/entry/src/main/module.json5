@@ -17,9 +17,6 @@
         "name": "ohos.permission.INTERNET"
       },
       {
-        "name": "ohos.permission.GET_NETWORK_INFO"
-      },
-      {
         "name": "ohos.permission.KEEP_BACKGROUND_RUNNING"
       },
       {
@@ -27,8 +24,7 @@
         "reason": "$string:pasteboard_reason",
         "usedScene": {
           "abilities": [
-            "EntryAbility",
-            "EntryFormAbility"
+            "EntryAbility"
           ],
           "when": "always"
         }
@@ -52,6 +48,7 @@
     "abilities": [
       {
         "name": "EntryAbility",
+        "backgroundModes": ["dataTransfer"],
         "srcEntry": "./ets/entryability/EntryAbility.ets",
         "description": "$string:EntryAbility_desc",
         "icon": "$media:icon",
@@ -59,9 +56,6 @@
         "startWindowIcon": "$media:icon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
-        "backgroundModes": [
-          "dataTransfer"
-        ],
         "skills": [
           {
             "entities": [

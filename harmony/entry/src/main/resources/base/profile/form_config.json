@@ -1,23 +1,20 @@
 {
   "forms": [
     {
-      "name": "WidgetCard",
-      "displayName": "$string:widget_display_name",
-      "description": "$string:widget_desc",
-      "src": "./ets/widget/pages/WidgetCard.ets",
-      "uiSyntax": "arkts",
-      "window": {
-        "designWidth": 720,
-        "autoDesignWidth": true
-      },
       "colorMode": "auto",
-      "isDefault": true,
-      "updateEnabled": false,
       "defaultDimension": "1*2",
-      "supportDimensions": [
-        "1*2",
-        "2*2"
-      ]
+      "description": "$string:widget_desc",
+      "displayName": "$string:widget_display_name",
+      "isDefault": true,
+      "name": "WidgetCard",
+      "src": "./ets/widget/pages/WidgetCard.ets",
+      "supportDimensions": ["1*2", "2*2"],
+      "uiSyntax": "arkts",
+      "updateEnabled": false,
+      "window": {
+        "autoDesignWidth": true,
+        "designWidth": 720
+      }
     }
   ]
 }

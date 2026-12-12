@@ -22,6 +22,7 @@ export class WebDavService {
   private authHeader: string = '';
   private remoteDir: string = 'EcoPaste';
   private lastFetchCode: number = 0;
+  private activeClient: http.HttpRequest | null = null;
 
   constructor(endpoint: string, username: string, password: string, remoteDir: string) {
     this.updateConfig(endpoint, username, password, remoteDir);
@@ -63,6 +64,7 @@ export class WebDavService {
 
   private getHeaders(contentType: string = ''): Record<string, string> {
     const headers: Record<string, string> = {};
+    headers['Cache-Control'] = 'no-cache';
     if (contentType) {
       headers['Content-Type'] = contentType;
     }
@@ -80,146 +82,95 @@ export class WebDavService {
     return `${this.endpoint}${this.remoteDir}/live_text.json`;
   }
 
-  /**
-   * 测试 WebDAV 连通性与认证凭据。
-   * 采用 WebDAV 标准 OPTIONS 方法及目标文件双重探测，避免群晖/Apache 目录禁止 GET 导致 403 误报。
-   */
+  /** 本轮停止后，取消还在等待响应的请求。 */
+  public cancel(): void {
+    const client = this.activeClient;
+    this.activeClient = null;
+    if (client) client.destroy();
+  }
+
+  /** 每次传输独占一个 HTTP 实例，不缓存实时文件。 */
+  private async request(method: http.RequestMethod, url: string, body: string = ''): Promise<http.HttpResponse> {
+    const client = http.createHttp();
+    this.activeClient = client;
+    try {
+      const options: http.HttpRequestOptions = {
+        method: method,
+        header: this.getHeaders(body ? 'application/json' : ''),
+        usingCache: false,
+        expectDataType: http.HttpDataType.STRING,
+        connectTimeout: 5000,
+        readTimeout: 5000
+      };
+      if (body) options.extraData = body;
+      return await client.request(url, options);
+    } finally {
+      if (this.activeClient === client) this.cancel();
+    }
+  }
+
+  /** 只读探测目标文件，不更改用户配置和远端内容。 */
   public async testConnection(): Promise<TestResult> {
-    if (!this.endpoint) {
-      return { success: false, message: '请填写 WebDAV 服务器地址' };
-    }
-
-    const client = http.createHttp();
+    if (!this.endpoint) return { success: false, message: '请填写 WebDAV 服务器地址' };
     try {
-      // 1. 优先使用 WebDAV 标准 OPTIONS 方法探测端点与鉴权凭据
-      const optRes = await client.request(this.endpoint, {
-        method: http.RequestMethod.OPTIONS,
-        header: this.getHeaders(''),
-        connectTimeout: 8000,
-        readTimeout: 8000
-      });
-
-      const optCode = optRes.responseCode;
-      if (optCode === 401) {
-        return { success: false, message: '认证失败 (HTTP 401)，请检查用户名或密码' };
-      }
-      if (optCode === 403) {
-        return { success: false, message: '权限不足 (HTTP 403)，请检查该账号是否有 WebDAV 访问权限' };
-      }
-
-      // 2. 若 OPTIONS 返回 2xx 成功，进一步探测 live_text.json 同步文件
-      const liveUrl = this.getLiveTextUrl();
-      const fileRes = await client.request(liveUrl, {
-        method: http.RequestMethod.GET,
-        header: this.getHeaders(''),
-        connectTimeout: 8000,
-        readTimeout: 8000
-      });
-
-      const fileCode = fileRes.responseCode;
-      if (fileCode === 401) {
-        return { success: false, message: '认证失败 (HTTP 401)，请检查用户名或密码' };
-      }
-      if (fileCode === 403) {
-        return { success: false, message: '目录权限不足 (HTTP 403)，请在群晖中检查该文件夹权限' };
-      }
-      if (fileCode >= 200 && fileCode < 300) {
-        return { success: true, message: 'WebDAV 连接成功！已检测到同步文件' };
-      }
-      if (fileCode === 404) {
-        return { success: true, message: 'WebDAV 连接成功！同步文件尚未创建（电脑复制一次即可）' };
-      }
-
-      // 若 OPTIONS 成功但 GET 返回其他状态，只要 OPTIONS 成功说明鉴权通过
-      if (optCode >= 200 && optCode < 300) {
-        return { success: true, message: 'WebDAV 服务器连接成功！' };
-      }
-
-      return { success: false, message: `服务器返回状态码: HTTP ${optCode}` };
-    } catch (err) {
-      return { success: false, message: `无法连接服务器: ${err?.message || JSON.stringify(err)}` };
-    } finally {
-      client.destroy();
-    }
-  }
-
-  /**
-   * 上传手机复制的纯文本到 WebDAV
-   */
-  public async uploadLiveText(text: string): Promise<UploadResult> {
-    if (!this.endpoint || !text.trim()) {
-      return { success: false, message: '未配置服务器或文本为空' };
-    }
-
-    const payload: LivePayload = {
-      text,
-      device: 'harmony',
-      timestamp: new Date().getTime()
-    };
-
-    const client = http.createHttp();
-    try {
-      const res = await client.request(this.getLiveTextUrl(), {
-        method: http.RequestMethod.PUT,
-        header: this.getHeaders('application/json'),
-        extraData: JSON.stringify(payload),
-        connectTimeout: 10000,
-        readTimeout: 10000
-      });
-
+      const res = await this.request(http.RequestMethod.GET, this.getLiveTextUrl());
       const code = res.responseCode;
-      if (code >= 200 && code < 300) {
-        return { success: true };
+      if (code === 404) {
+        return { success: true, message: '服务器可达，未找到同步文件，请检查目录或先在电脑复制' };
       }
-      if (code === 401) {
-        return { success: false, message: 'WebDAV 认证失败 (HTTP 401)' };
+      if (code === 200 && this.parsePayload(res)) {
+        return { success: true, message: '已读取同步文件' };
       }
-      if (code === 403) {
-        return { success: false, message: 'WebDAV 写入权限不足 (HTTP 403)' };
-      }
-      return { success: false, message: `上传失败: HTTP ${code}` };
+      return { success: false, message: this.failureMessage(code) };
     } catch (err) {
-      console.error('uploadLiveText error:', JSON.stringify(err));
-      return { success: false, message: `上传异常: ${err?.message || JSON.stringify(err)}` };
-    } finally {
-      client.destroy();
+      return { success: false, message: '连接失败，请检查网络和地址' };
     }
   }
 
-  /**
-   * 从 WebDAV 获取远端剪贴板文本
-   */
-  public async fetchLiveText(): Promise<LivePayload | null> {
-    if (!this.endpoint) {
-      return null;
-    }
+  public failureMessage(code: number): string {
+    if (code === 401) return '认证失败，请检查账号和密码';
+    if (code === 403) return '没有同步目录的访问权限';
+    if (code === 404 || code === 409) return '找不到同步目录，请检查 WebDAV 配置';
+    if (code === 200) return '同步文件格式不正确';
+    return code ? 'WebDAV 请求失败 (HTTP ' + code + ')' : '网络连接失败';
+  }
 
-    const client = http.createHttp();
+  /** 校验共享文件，避免将登录页或损坏的 JSON 写入剪贴板。 */
+  private parsePayload(response: http.HttpResponse): LivePayload | null {
+    if (typeof response.result !== 'string') return null;
     try {
-      const res = await client.request(this.getLiveTextUrl(), {
-        method: http.RequestMethod.GET,
-        header: this.getHeaders(''),
-        connectTimeout: 8000,
-        readTimeout: 8000
-      });
-
-      this.lastFetchCode = res.responseCode;
-      if (res.responseCode === 200 && res.result) {
-        let text = '';
-        if (typeof res.result === 'string') {
-          text = res.result;
-        } else {
-          text = JSON.stringify(res.result);
-        }
-        const data = JSON.parse(text) as LivePayload;
+      const data = JSON.parse(response.result) as LivePayload;
+      if (data && typeof data.text === 'string' && data.text.trim().length > 0 &&
+        (data.device === 'desktop' || data.device === 'harmony') &&
+        Number.isSafeInteger(data.timestamp) && data.timestamp > 0) {
         return data;
       }
-      return null;
     } catch (err) {
       return null;
-    } finally {
-      client.destroy();
+    }
+    return null;
+  }
+
+  /** 同一条复制的重试使用相同时间戳，便于电脑端去重。 */
+  public async uploadLiveText(text: string, timestamp: number): Promise<UploadResult> {
+    const payload: LivePayload = { text: text, device: 'harmony', timestamp: timestamp };
+    try {
+      const res = await this.request(http.RequestMethod.PUT, this.getLiveTextUrl(), JSON.stringify(payload));
+      if (res.responseCode >= 200 && res.responseCode < 300) return { success: true };
+      return { success: false, message: this.failureMessage(res.responseCode) };
+    } catch (err) {
+      return { success: false, message: '网络连接失败' };
+    }
+  }
+
+  public async fetchLiveText(): Promise<LivePayload | null> {
+    this.lastFetchCode = 0;
+    try {
+      const res = await this.request(http.RequestMethod.GET, this.getLiveTextUrl());
+      this.lastFetchCode = res.responseCode;
+      return res.responseCode === 200 ? this.parsePayload(res) : null;
+    } catch (err) {
+      return null;
     }
   }
 }
-

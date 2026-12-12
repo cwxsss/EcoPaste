@@ -1,664 +1,531 @@
-import pasteboard from '@ohos.pasteboard';
-import common from '@ohos.app.ability.common';
-import abilityAccessCtrl, { Permissions } from '@ohos.abilityAccessCtrl';
-import backgroundTaskManager from '@ohos.resourceschedule.backgroundTaskManager';
 import wantAgent from '@ohos.app.ability.wantAgent';
 import notificationManager from '@ohos.notificationManager';
-import promptAction from '@ohos.promptAction';
-import { WebDavService, LivePayload } from './WebDavService';
-import { PreferenceManager, WebDavConfig } from './PreferenceManager';
-import { cleanToPlainText } from '../utils/TextFormatUtils';
+import pasteboard from '@ohos.pasteboard';
+import common from '@ohos.app.ability.common';
+import abilityAccessCtrl from '@ohos.abilityAccessCtrl';
+import backgroundTaskManager from '@ohos.resourceschedule.backgroundTaskManager';
+import { WebDavService } from './WebDavService';
+import { PreferenceManager } from './PreferenceManager';
+import { updateSyncWidget } from './SyncWidget';
+
+const SESSION_MS = 180000;
+const POLL_MS = 1500;
+const FINISHED = '本次同步已结束';
 
 export interface SyncStatus {
-  online: boolean;
+  deadline: number;
   syncing: boolean;
-  currentText: string;
-  sourceDevice: string;
-  lastSyncTime: number;
   message: string;
+  lastSyncTime: number;
+  sourceDevice: string;
+  canRead: boolean;
+  background: string;
 }
 
 export type StatusListener = (status: SyncStatus) => void;
 
+/** 所有异步回调绑定到这一轮会话，旧请求不能更新下一轮状态。 */
+class SyncSession {
+  client: WebDavService;
+  deadline: number;
+  sessionEnd: number;
+  taskId: number = -1;
+  notificationId: number = -1;
+  transfers: number = 0;
+  requestId: number = -1;
+  remainingQuota: number = 0;
+  backgroundSince: number = -1;
+  timer: number = -1;
+  expiry: number = -1;
+  busy: boolean = false;
+  writing: boolean = false;
+  canRead: boolean = false;
+  changeCount: number;
+  localChange: boolean = false;
+  deferredCount: number = -1;
+  pendingText: string = '';
+  pendingTime: number = 0;
+  lastDesktopTime: number = 0;
+  failures: number = 0;
+
+  constructor(client: WebDavService, deadline: number, count: number) {
+    this.client = client;
+    this.deadline = deadline;
+    this.sessionEnd = deadline;
+    this.changeCount = count;
+  }
+}
+
 export class SyncManager {
   private static instance: SyncManager | null = null;
-  private webDavService: WebDavService | null = null;
   private context: common.UIAbilityContext | null = null;
-  private isListening: boolean = false;
-  private isPolling: boolean = false;
-  private timerId: number = -1;
-  private isBackgroundRunning: boolean = false;
-
-  private lastLocalText: string = '';
-  private lastSeenRemoteTimestamp: number = 0;
-  private statusListeners: StatusListener[] = [];
-
+  private session: SyncSession | null = null;
+  private serial: number = 0;
+  private starting: boolean = false;
+  private foreground: boolean = false;
+  private hasWatcher: boolean = false;
+  private listeners: StatusListener[] = [];
   private status: SyncStatus = {
-    online: false,
-    syncing: false,
-    currentText: '',
-    sourceDevice: '',
-    lastSyncTime: 0,
-    message: '准备就绪'
+    deadline: 0, syncing: false, lastSyncTime: 0, sourceDevice: '',
+    background: '', canRead: false, message: '打开应用即可自动同步 3 分钟'
   };
 
   public static getInstance(): SyncManager {
-    if (!SyncManager.instance) {
-      SyncManager.instance = new SyncManager();
-    }
+    if (!SyncManager.instance) SyncManager.instance = new SyncManager();
     return SyncManager.instance;
-  }
-
-  public addListener(listener: StatusListener): void {
-    this.statusListeners.push(listener);
-    listener(this.status);
-  }
-
-  public removeListener(listener: StatusListener): void {
-    const idx = this.statusListeners.indexOf(listener);
-    if (idx >= 0) {
-      this.statusListeners.splice(idx, 1);
-    }
-  }
-
-  private notifyStatus(update: Partial<SyncStatus>): void {
-    if (update.online !== undefined) {
-      this.status.online = update.online;
-    }
-    if (update.syncing !== undefined) {
-      this.status.syncing = update.syncing;
-    }
-    if (update.currentText !== undefined) {
-      this.status.currentText = update.currentText;
-    }
-    if (update.sourceDevice !== undefined) {
-      this.status.sourceDevice = update.sourceDevice;
-    }
-    if (update.lastSyncTime !== undefined) {
-      this.status.lastSyncTime = update.lastSyncTime;
-    }
-    if (update.message !== undefined) {
-      this.status.message = update.message;
-    }
-
-    for (let i = 0; i < this.statusListeners.length; i++) {
-      this.statusListeners[i](this.status);
-    }
-    this.updatePermanentNotification();
   }
 
   public async init(context: common.UIAbilityContext): Promise<void> {
     this.context = context;
-    const prefMgr = PreferenceManager.getInstance();
-    await prefMgr.init(context);
-    const config = await prefMgr.loadConfig();
-
-    this.webDavService = new WebDavService(
-      config.endpoint,
-      config.username,
-      config.password,
-      config.remoteDir
-    );
-
-    // 请求剪贴板与网络权限
-    await this.requestPermissions();
-
-    // 启动剪贴板监听与拉取轮询
-    this.startClipboardWatcher();
-    this.startPolling(config.autoSync);
-
-    // 若配置开启后台任务，启动后台长时运行
-    if (config.backgroundSync) {
-      await this.startBackgroundRunning();
-    }
-    await this.updatePermanentNotification();
+    await PreferenceManager.getInstance().init(context);
+    if (!this.session) this.refreshWidget(0);
   }
 
-  public updateConfig(config: WebDavConfig): void {
-    if (this.webDavService) {
-      this.webDavService.updateConfig(
-        config.endpoint,
-        config.username,
-        config.password,
-        config.remoteDir
-      );
-    }
-
-    if (config.autoSync && !this.isPolling) {
-      this.startPolling(true);
-    } else if (!config.autoSync && this.isPolling) {
-      this.stopPolling();
-    }
-
-    if (config.backgroundSync && !this.isBackgroundRunning) {
-      this.startBackgroundRunning();
-    } else if (!config.backgroundSync && this.isBackgroundRunning) {
-      this.stopBackgroundRunning();
-    }
-
-    this.updatePermanentNotification();
-    this.checkHealth();
+  public addListener(listener: StatusListener): void {
+    this.listeners.push(listener);
+    listener(this.status);
   }
 
-  private readonly NOTIFICATION_ID: number = 10001;
-  private isNotificationPublished: boolean = false;
-  private lastPublishedText: string = '';
-  private lastPublishTime: number = 0;
-  private isSlotCreated: boolean = false;
-
-  /**
-   * 发布或更新常驻通知栏保活卡片（带一键推送与拉取操作按钮）
-   * @param customText 自定义显示文本，缺省时自动显示最新剪贴板摘要
-   * @param force 是否强制发布（绕过已发布和内容未变更的缓存抑制）
-   */
-  public async updatePermanentNotification(customText?: string, force: boolean = false): Promise<void> {
-    const prefMgr = PreferenceManager.getInstance();
-    const config = await prefMgr.loadConfig();
-    if (!config.notificationSync || !this.context) {
-      if (this.isNotificationPublished) {
-        try {
-          await notificationManager.cancel(this.NOTIFICATION_ID);
-          this.isNotificationPublished = false;
-          this.lastPublishedText = '';
-        } catch (e) {
-          // ignore
-        }
-      }
-      return;
-    }
-
-    // 1. 动态探测系统当前真实活跃的通知列表，避免内存中标记为 published 但通知中心已被系统回收
-    let isActuallyActive = false;
-    try {
-      const activeList = await notificationManager.getActiveNotifications();
-      if (activeList && activeList.length > 0) {
-        isActuallyActive = activeList.some((item) => item.id === this.NOTIFICATION_ID);
-      }
-    } catch (activeErr) {
-      console.warn('getActiveNotifications error:', JSON.stringify(activeErr));
-      isActuallyActive = false;
-    }
-
-    // 若通知中心已无此通知，将本地发布状态重置为 false，确保后续流程触发重新发布
-    if (!isActuallyActive) {
-      this.isNotificationPublished = false;
-    }
-
-    let textToShow = customText;
-    if (!textToShow) {
-      if (this.status.currentText) {
-        const preview = this.status.currentText.length > 25 ? this.status.currentText.slice(0, 25) + '...' : this.status.currentText;
-        if (this.status.sourceDevice.includes('电脑')) {
-          textToShow = '电脑已同步: ' + preview + ' (长按即可粘贴)';
-        } else {
-          textToShow = '手机剪贴板: ' + preview;
-        }
-      } else {
-        textToShow = '已连接 WebDAV，前台复制随时同步';
-      }
-    }
-
-    const now = new Date().getTime();
-    // 只有在通知真实存在、非强制刷新、非自定义文本且内容完全一致时才跳过发布，避免高频刷屏
-    if (!force && isActuallyActive && !customText && textToShow === this.lastPublishedText) {
-      return;
-    }
-    // 当通知真实存活且内容变化时，做 2 秒频控以防频繁调用系统 API 触发 Error 1600009
-    if (!force && isActuallyActive && !customText && (now - this.lastPublishTime < 2000)) {
-      return;
-    }
-
-    try {
-      const enabled = await notificationManager.isNotificationEnabled();
-      if (!enabled) {
-        await notificationManager.requestEnableNotification(this.context);
-      }
-    } catch (e) {
-      // ignore
-    }
-
-    try {
-      // 注册服务通知渠道 Slot，确保常驻通知渠道级别正确
-      if (!this.isSlotCreated) {
-        try {
-          await notificationManager.addSlot(notificationManager.SlotType.SERVICE_INFORMATION);
-          this.isSlotCreated = true;
-        } catch (slotErr) {
-          // ignore
-        }
-      }
-
-      const openWantAgentInfo: wantAgent.WantAgentInfo = {
-        wants: [
-          {
-            bundleName: 'com.ecopaste.harmony',
-            abilityName: 'EntryAbility'
-          }
-        ],
-        operationType: wantAgent.OperationType.START_ABILITY,
-        requestCode: 100,
-        wantAgentFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
-      };
-      const openAgent = await wantAgent.getWantAgent(openWantAgentInfo);
-
-      const notificationRequest: notificationManager.NotificationRequest = {
-        id: this.NOTIFICATION_ID,
-        isOngoing: true,
-        isUnremovable: true,
-        tapDismissed: false, // 关键：点击通知主体时不清除通知
-        isAlertOnce: true, // 关键：更新时不重复响铃震动打扰
-        notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
-        wantAgent: openAgent,
-        content: {
-          notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
-          normal: {
-            title: 'EcoPaste 剪贴板协同运行中',
-            text: textToShow,
-            additionalText: '常驻保活'
-          }
-        }
-      };
-
-      await notificationManager.publish(notificationRequest);
-      this.isNotificationPublished = true;
-      this.lastPublishedText = textToShow;
-      this.lastPublishTime = now;
-      console.info('updatePermanentNotification published successfully');
-    } catch (err) {
-      console.warn('updatePermanentNotification error:', JSON.stringify(err));
-      // 若发布报错，重置标记
-      this.isNotificationPublished = false;
-    }
+  public removeListener(listener: StatusListener): void {
+    const index = this.listeners.indexOf(listener);
+    if (index >= 0) this.listeners.splice(index, 1);
   }
 
-  /**
-   * 检查通知权限并友好引导开启
-   */
-  public async checkNotificationPermissionAndGuide(): Promise<boolean> {
-    try {
-      const enabled = await notificationManager.isNotificationEnabled();
-      if (!enabled) {
-        if (this.context) {
-          try {
-            await notificationManager.requestEnableNotification(this.context);
-          } catch (e) {
-            // ignore
-          }
-        }
-        const stillEnabled = await notificationManager.isNotificationEnabled();
-        if (!stillEnabled) {
-          try {
-            promptAction.showToast({
-              message: '提示：请在系统设置中允许 EcoPaste 发送通知，常驻通知栏才能生效',
-              duration: 3500
-            });
-          } catch (e) {
-            // ignore
-          }
-          return false;
-        }
-      }
-      return true;
-    } catch (err) {
-      console.warn('checkNotificationPermission error:', JSON.stringify(err));
-      return false;
-    }
+  private refreshWidget(deadline: number): void {
+    updateSyncWidget(deadline);
   }
 
-  public async checkHealth(): Promise<void> {
-    if (!this.webDavService) return;
-    const res = await this.webDavService.testConnection();
-    this.notifyStatus({
-      online: res.success,
-      message: res.message
+  private notify(message: string, syncing: boolean = false, source: string = ''): void {
+    this.status = {
+      deadline: this.session ? this.session.deadline : 0,
+      canRead: this.session ? this.session.canRead : false,
+      background: this.session ? this.backgroundLabel(this.session) : '',
+      syncing: syncing,
+      message: message,
+      sourceDevice: source || this.status.sourceDevice,
+      lastSyncTime: source ? Date.now() : this.status.lastSyncTime
+    };
+    if (source && this.session && this.session.taskId >= 0) {
+      this.session.transfers++;
+      this.updateNotification(this.session);
+    }
+    this.listeners.forEach((listener: StatusListener) => {
+      listener(this.status);
     });
   }
 
-  /**
-   * 申请 HarmonyOS 运行时权限
-   */
-  public async requestPermissions(): Promise<boolean> {
-    if (!this.context) return false;
-    const atManager = abilityAccessCtrl.createAtManager();
-    const permissions: Array<Permissions> = [
-      'ohos.permission.INTERNET',
-      'ohos.permission.READ_PASTEBOARD'
-    ];
+  public isRunning(): boolean {
+    return this.session !== null && this.active(this.session);
+  }
 
+  public canReturnToDesktop(): boolean {
+    const s = this.session;
+    return s !== null && (s.taskId >= 0 || s.requestId >= 0) && this.active(s);
+  }
+
+  /** 定时器可能受系统挂起影响，每次产生外部副作用前都重新核对截止时间。 */
+  private active(s: SyncSession): boolean {
+    if (s !== this.session) return false;
+    if (Date.now() < s.deadline) return true;
+    this.stopSession(FINISHED);
+    return false;
+  }
+
+  private async requestRead(): Promise<boolean> {
+    if (!this.context || !this.foreground) return false;
     try {
-      const grantStatus = await atManager.requestPermissionsFromUser(this.context, permissions);
-      return grantStatus.authResults.every((res: number) => res === 0);
+      const result = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(
+        this.context, ['ohos.permission.READ_PASTEBOARD']);
+      return result.authResults[0] === 0;
     } catch (err) {
-      console.warn('requestPermissions err:', JSON.stringify(err));
       return false;
     }
   }
 
-  /**
-   * 开启系统剪贴板变动监听
-   */
-  private startClipboardWatcher(): void {
-    if (this.isListening) return;
+  /** 打开应用和桌面卡片共用一轮会话，重复启动不延长时限。空闲时不读取剪贴板，也不访问服务器。 */
+  public async startSession(): Promise<void> {
+    if (this.starting || this.isRunning() || !this.context) return;
+    const token = ++this.serial;
+    this.starting = true;
+    this.notify('正在准备同步…', true);
     try {
-      const board = pasteboard.getSystemPasteboard();
-      board.on('update', () => {
-        this.handleLocalClipboardChange();
-      });
-      this.isListening = true;
-    } catch (err) {
-      console.error('startClipboardWatcher error:', JSON.stringify(err));
-    }
-  }
-
-  /**
-   * 主动触发本地剪贴板检查与上传（切回前台时无感瞬间执行）
-   */
-  public async checkAndUploadLocalClipboard(): Promise<void> {
-    await this.handleLocalClipboardChange();
-  }
-
-  /**
-   * 接收来自系统分享菜单（Share Kit）的文本，并直接推送到 WebDAV
-   */
-  public async uploadSharedText(rawText: string): Promise<void> {
-    const text = cleanToPlainText(rawText);
-    if (!text) return;
-    this.lastLocalText = text;
-    this.notifyStatus({ syncing: true, message: '正在推送分享文本到电脑...' });
-
-    if (this.webDavService) {
-      const res = await this.webDavService.uploadLiveText(text);
-      if (res.success) {
-        this.notifyStatus({
-          online: true,
-          syncing: false,
-          currentText: text,
-          sourceDevice: '系统分享',
-          lastSyncTime: new Date().getTime(),
-          message: '已通过分享推送到电脑！直接 Ctrl+V 即可粘贴'
-        });
-      } else {
-        this.notifyStatus({ syncing: false, message: res.message || '上传失败' });
-      }
-    }
-  }
-
-  /**
-   * 当手机复制新文本时，自动清洗格式并上传 WebDAV
-   */
-  private async handleLocalClipboardChange(): Promise<void> {
-    try {
-      const board = pasteboard.getSystemPasteboard();
-      const data = await board.getData();
-      const rawText = data.getPrimaryText();
-
-      const text = cleanToPlainText(rawText);
-      if (!text || text === this.lastLocalText) {
+      const config = await PreferenceManager.getInstance().loadConfig();
+      if (token !== this.serial) return;
+      if (!config.endpoint.trim()) {
+        this.notify('请先保存 WebDAV 服务器配置');
         return;
       }
-
-      this.lastLocalText = text;
-      this.notifyStatus({ syncing: true, message: '正在同步手机复制到电脑...' });
-
-      if (this.webDavService) {
-        const res = await this.webDavService.uploadLiveText(text);
-        if (res.success) {
-          this.notifyStatus({
-            online: true,
-            syncing: false,
-            currentText: text,
-            sourceDevice: '本机复制',
-            lastSyncTime: new Date().getTime(),
-            message: '已同步至云端，电脑端可直接粘贴'
-          });
-        } else {
-          this.notifyStatus({ syncing: false, message: res.message || '上传云端失败' });
-        }
-      }
-    } catch (err) {
-      this.notifyStatus({ syncing: false });
-    }
-  }
-
-  /**
-   * 从 WebDAV 拉取电脑端复制的新文本，自动过滤格式转为纯文本并写入手机剪贴板
-   */
-  public async pullLatestFromCloud(manual: boolean = false): Promise<void> {
-    if (!this.webDavService) return;
-
-    if (manual) {
-      this.notifyStatus({ syncing: true, message: '正在获取电脑端剪贴板...' });
-    }
-
-    try {
-      const payload: LivePayload | null = await this.webDavService.fetchLiveText();
-      if (!payload || !payload.text || !payload.text.trim()) {
-        if (manual) {
-          const code = this.webDavService.getLastFetchCode();
-          if (code === 401) {
-            this.notifyStatus({ syncing: false, online: false, message: '认证失败 (HTTP 401)，请检查账号密码' });
-          } else if (code === 403) {
-            this.notifyStatus({ syncing: false, online: false, message: '权限不足 (HTTP 403)，请检查目录读写权限' });
-          } else if (code === 404) {
-            this.notifyStatus({ syncing: false, online: true, message: '云端暂无同步文本（在电脑复制一次即可）' });
-          } else {
-            this.notifyStatus({ syncing: false, message: '云端暂无可粘贴文本' });
-          }
-        }
-        return;
-      }
-
-      // 自动清洗并规范化为纯文本，剥离 HTML、RTF、不换行空格及不可见字符
-      const cleanedText = cleanToPlainText(payload.text);
-      if (!cleanedText) {
-        return;
-      }
-
-      // 如果来源是电脑，且时间戳较新，或者手动拉取且内容不同
-      const isFromDesktop = payload.device === 'desktop';
-      const isNewer = payload.timestamp > this.lastSeenRemoteTimestamp;
-
-      if ((isFromDesktop && isNewer) || (manual && cleanedText !== this.lastLocalText)) {
-        this.lastSeenRemoteTimestamp = payload.timestamp;
-        this.lastLocalText = cleanedText;
-
-        // 写入手机剪贴板（写入纯文本 MIMETYPE_TEXT_PLAIN）
-        const board = pasteboard.getSystemPasteboard();
-        const pData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, cleanedText);
-        await board.setData(pData);
-
-        if (manual) {
-          try {
-            promptAction.showToast({ message: '已拉取至手机剪贴板 ✓ 长按即可粘贴', duration: 2000 });
-          } catch (e) {
-            // ignore
-          }
-        }
-
-        this.notifyStatus({
-          online: true,
-          syncing: false,
-          currentText: cleanedText,
-          sourceDevice: isFromDesktop ? '电脑复制 (已转纯文本)' : '手机复制',
-          lastSyncTime: payload.timestamp,
-          message: '已自动转为纯文本并同步到剪贴板，长按即可粘贴'
-        });
-      } else {
-        if (manual) {
-          try {
-            promptAction.showToast({ message: '手机剪贴板已是最新内容', duration: 2000 });
-          } catch (e) {
-            // ignore
-          }
-          this.notifyStatus({ syncing: false, message: '当前内容已是最新' });
-        }
-      }
-    } catch (err) {
-      if (manual) {
-        try {
-          promptAction.showToast({ message: '拉取失败，请检查网络配置', duration: 2000 });
-        } catch (e) {
-          // ignore
-        }
-        this.notifyStatus({ syncing: false, message: '拉取失败，请检查网络与配置' });
-      }
-    }
-  }
-
-  /**
-   * 手动推送当前手机剪贴板文本到 WebDAV
-   */
-  public async pushCurrentClipboardToCloud(): Promise<void> {
-    try {
+      const allowed = await this.requestRead();
+      if (token !== this.serial) return;
+      const client = new WebDavService(config.endpoint, config.username, config.password, config.remoteDir);
       const board = pasteboard.getSystemPasteboard();
-      const data = await board.getData();
-      const rawText = data.getPrimaryText();
-
-      const text = cleanToPlainText(rawText);
-      if (!text) {
-        try {
-          promptAction.showToast({ message: '手机剪贴板为空，暂无可推内容', duration: 2000 });
-        } catch (e) {
-          // ignore
-        }
-        this.notifyStatus({ message: '手机剪贴板为空' });
-        return;
-      }
-
-      this.lastLocalText = text;
-      this.notifyStatus({ syncing: true, message: '正在上传手机剪贴板...' });
-
-      if (this.webDavService) {
-        const res = await this.webDavService.uploadLiveText(text);
-        if (res.success) {
-          try {
-            promptAction.showToast({ message: '已推送至电脑 ✓ 直接在电脑 Ctrl+V 粘贴', duration: 2000 });
-          } catch (e) {
-            // ignore
-          }
-          this.notifyStatus({
-            online: true,
-            syncing: false,
-            currentText: text,
-            sourceDevice: '本机推送',
-            lastSyncTime: new Date().getTime(),
-            message: '推送成功！电脑端直接 Ctrl+V 即可粘贴'
-          });
-        } else {
-          try {
-            promptAction.showToast({ message: res.message || '推送失败，请检查网络设置', duration: 2000 });
-          } catch (e) {
-            // ignore
-          }
-          this.notifyStatus({ syncing: false, message: res.message || '上传失败，请检查设置' });
-        }
-      }
+      const s = new SyncSession(client, Date.now() + SESSION_MS, board.getChangeCount());
+      s.canRead = allowed;
+      this.session = s;
+      this.scheduleExpiry(s);
+      await this.requestTransfer(s, this.context);
+      if (!this.active(s)) return;
+      if (s.taskId < 0) this.requestTime(s);
+      if (!this.foreground && !this.enterBackground(s)) return;
+      if (allowed) this.watch();
+      this.refreshWidget(s.deadline);
+      this.notify(this.readyMessage(s));
+      this.exchange(s);
     } catch (err) {
-      try {
-        promptAction.showToast({ message: '读取手机剪贴板失败', duration: 2000 });
-      } catch (e) {
-        // ignore
-      }
-      this.notifyStatus({ syncing: false, message: '读取手机剪贴板失败' });
+      if (token === this.serial) await this.stopSession('无法启动同步，请检查配置与系统权限');
+    } finally {
+      if (token === this.serial) this.starting = false;
     }
   }
 
-  /**
-   * 启动自动轮询
-   */
-  /**
-   * 尝试后台探测前台应用复制（若系统因安全策略拦截则静默忽略）
-   */
-  private async tryBackgroundClipboardProbe(): Promise<void> {
+  /** WebDAV 使用非托管 HTTP 上传和下载。只在本次同步期间保留一个可见的数据传输任务。 */
+  private async requestTransfer(s: SyncSession, context: common.UIAbilityContext): Promise<void> {
     try {
-      const board = pasteboard.getSystemPasteboard();
-      const data = await board.getData();
-      const raw = data.getPrimaryText();
-      const text = cleanToPlainText(raw);
-      if (text && text !== this.lastLocalText) {
-        this.handleLocalClipboardChange();
-      }
-    } catch (e) {
-      // 静默捕获，防止系统后台拦截报错干扰主流程
-    }
-  }
-
-  private startPolling(enabled: boolean): void {
-    if (this.isPolling) {
-      this.stopPolling();
-    }
-    if (!enabled) return;
-
-    this.isPolling = true;
-    this.pullLatestFromCloud(false);
-
-    // 默认每 2.5 秒轻量同步一次，兼顾实时性与省电
-    this.timerId = setInterval(() => {
-      this.pullLatestFromCloud(false);
-      // 前台软件复制探测（在系统允许后台读取的特定场景下自动触发）
-      this.tryBackgroundClipboardProbe();
-    }, 2500);
-  }
-
-  private stopPolling(): void {
-    if (this.timerId !== -1) {
-      clearInterval(this.timerId);
-      this.timerId = -1;
-    }
-    this.isPolling = false;
-  }
-
-  /**
-   * 申请开启后台长时运行任务（Continuous Task），实现无感后台同步
-   */
-  public async startBackgroundRunning(): Promise<void> {
-    if (this.isBackgroundRunning || !this.context) return;
-    try {
-      const wantAgentInfo: wantAgent.WantAgentInfo = {
-        wants: [
-          {
-            bundleName: 'com.ecopaste.harmony',
-            abilityName: 'EntryAbility'
-          }
-        ],
+      const agent = await wantAgent.getWantAgent({
+        wants: [{ bundleName: 'com.ecopaste.harmony', abilityName: 'EntryAbility',
+          parameters: { action: 'show_sync' } }],
         operationType: wantAgent.OperationType.START_ABILITY,
-        requestCode: 0,
+        requestCode: 101,
         wantAgentFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
-      };
-
-      const agent = await wantAgent.getWantAgent(wantAgentInfo);
-      await backgroundTaskManager.startBackgroundRunning(
-        this.context,
-        backgroundTaskManager.BackgroundMode.DATA_TRANSFER,
-        agent
-      );
-      this.isBackgroundRunning = true;
-      console.info('startBackgroundRunning success');
+      });
+      if (!this.active(s)) return;
+      const request = new backgroundTaskManager.ContinuousTaskRequest();
+      request.backgroundTaskModes = [backgroundTaskManager.BackgroundTaskMode.MODE_DATA_TRANSFER];
+      request.backgroundTaskSubmodes = [backgroundTaskManager.BackgroundTaskSubmode.SUBMODE_LIVE_VIEW_NOTIFICATION];
+      request.wantAgent = agent;
+      const result = await backgroundTaskManager.startBackgroundRunning(context, request);
+      const id = result.continuousTaskId;
+      if (id === undefined || id < 0) return;
+      if (!this.active(s)) {
+        await this.endTransfer(context, id);
+        return;
+      }
+      s.taskId = id;
+      s.notificationId = result.notificationId;
+      backgroundTaskManager.on('continuousTaskCancel', this.cancelled);
+      backgroundTaskManager.on('continuousTaskSuspend', this.suspended);
+      this.updateNotification(s);
     } catch (err) {
-      console.warn('startBackgroundRunning error:', JSON.stringify(err));
+      if (s.taskId >= 0) {
+        const id = s.taskId;
+        s.taskId = -1;
+        this.removeTaskListeners();
+        await this.endTransfer(context, id);
+      }
     }
   }
 
-  /**
-   * 确保长时后台同步状态处于激活状态（切回前台或从锁屏唤醒时自检恢复）
-   */
-  public async ensureBackgroundRunning(): Promise<void> {
-    const prefMgr = PreferenceManager.getInstance();
-    const config = await prefMgr.loadConfig();
-    if (config.backgroundSync && this.context) {
-      // 重置标志，允许 startBackgroundRunning 重新激活可能被系统自动取消的 ContinuousTask
-      this.isBackgroundRunning = false;
-      await this.startBackgroundRunning();
-    }
-  }
-
-  public async stopBackgroundRunning(): Promise<void> {
-    if (!this.isBackgroundRunning || !this.context) return;
+  /** 只更新系统为本轮创建的实况窗，不在锁屏显示剪贴板内容。 */
+  private async updateNotification(s: SyncSession): Promise<void> {
+    if (s.notificationId < 0 || s.taskId < 0 || !this.active(s)) return;
     try {
-      await backgroundTaskManager.stopBackgroundRunning(this.context);
-      this.isBackgroundRunning = false;
+      const end = new Date(s.sessionEnd);
+      const time = end.getHours().toString().padStart(2, '0') + ':' +
+        end.getMinutes().toString().padStart(2, '0') + ':' + end.getSeconds().toString().padStart(2, '0');
+      await notificationManager.publish({
+        id: s.notificationId,
+        notificationSlotType: notificationManager.SlotType.LIVE_VIEW,
+        updateOnly: true,
+        isAlertOnce: true,
+        tapDismissed: false,
+        content: {
+          notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW,
+          systemLiveView: {
+            typeCode: 8,
+            title: 'EcoPaste 剪贴板同步',
+            text: '已同步 ' + s.transfers + ' 条 · ' + time + ' 结束'
+          }
+        }
+      });
     } catch (err) {
-      console.warn('stopBackgroundRunning error:', JSON.stringify(err));
+      // 部分系统仅显示系统任务通知，不支持应用更新实况窗。
     }
+  }
+
+  private cancelled = (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
+    const s = this.session;
+    if (!s || s.taskId < 0 || info.id !== s.taskId) return;
+    this.removeTaskListeners();
+    s.taskId = -1;
+    this.stopSession('后台任务已取消，同步已停止');
+  };
+
+  private suspended = (info: backgroundTaskManager.ContinuousTaskSuspendInfo): void => {
+    const s = this.session;
+    if (!s || s.taskId < 0 || info.continuousTaskId !== s.taskId || info.suspendState === false) return;
+    this.stopSession('系统已暂停后台传输，同步已结束');
+  };
+
+  private removeTaskListeners(): void {
+    try {
+      backgroundTaskManager.off('continuousTaskCancel', this.cancelled);
+    } catch (err) {
+      // 监听可能尚未注册。
+    }
+    try {
+      backgroundTaskManager.off('continuousTaskSuspend', this.suspended);
+    } catch (err) {
+      // 不影响释放任务。
+    }
+  }
+
+  private async endTransfer(context: common.UIAbilityContext, id: number): Promise<void> {
+    try {
+      await backgroundTaskManager.stopBackgroundRunning(context, id);
+    } catch (err) {
+      // 系统可能已在取消通知时回收此任务。
+    }
+  }
+
+  /** 仅在未获批数据传输任务时尝试一次短时任务，不叠加使用两种配额。 */
+  private requestTime(s: SyncSession): void {
+    try {
+      const info = backgroundTaskManager.requestSuspendDelay('限时双向同步剪贴板', () => {
+        if (s !== this.session || s.requestId < 0) return;
+        this.releaseTime(s);
+        if (this.foreground) this.notify(this.readyMessage(s));
+        else this.stopSession('系统后台时间已用完，同步已结束');
+      });
+      if (info.requestId < 0) return;
+      s.requestId = info.requestId;
+      s.remainingQuota = info.actualDelayTime;
+      if (s.remainingQuota <= 0) this.releaseTime(s);
+    } catch (err) {
+      s.requestId = -1;
+    }
+  }
+
+  /** 以用户启动时间为上限，短时配额只扣除实际退到后台的时间。 */
+  private enterBackground(s: SyncSession): boolean {
+    if (s.taskId >= 0 || s.backgroundSince >= 0) return true;
+    if (s.requestId < 0 || s.remainingQuota <= 0) {
+      this.stopSession('后台时间不可用，已停止同步');
+      return false;
+    }
+    s.backgroundSince = Date.now();
+    s.deadline = Math.min(s.sessionEnd, s.backgroundSince + s.remainingQuota);
+    this.scheduleExpiry(s);
+    return true;
+  }
+
+  private scheduleExpiry(s: SyncSession): void {
+    clearTimeout(s.expiry);
+    s.expiry = setTimeout(() => {
+      if (s === this.session) this.stopSession(s.deadline < s.sessionEnd ? '后台时间已用完，同步已结束' : FINISHED);
+    }, Math.max(0, s.deadline - Date.now()));
+  }
+
+  private backgroundLabel(s: SyncSession): string {
+    if (s.taskId >= 0) return '后台数据传输中 · 移除任务通知即可停止';
+    if (s.requestId < 0) return '后台不可用，请保持应用在前台';
+    return '短时后台可用约 ' + Math.ceil(s.remainingQuota / 1000) + ' 秒';
+  }
+
+  private releaseTime(s: SyncSession): void {
+    if (s.requestId < 0) return;
+    try {
+      backgroundTaskManager.cancelSuspendDelay(s.requestId);
+    } catch (err) {
+      // 系统可能已经回收了配额。
+    }
+    s.requestId = -1;
+  }
+
+  private watch(): void {
+    if (this.hasWatcher) return;
+    try {
+      pasteboard.getSystemPasteboard().on('update', this.changed);
+      this.hasWatcher = true;
+    } catch (err) {
+      this.hasWatcher = false;
+    }
+  }
+
+  private readyMessage(s: SyncSession): string {
+    if (s.taskId < 0 && s.requestId < 0) return '当前仅支持前台同步';
+    if (!s.canRead) return '仅接收电脑文本，允许读取剪贴板后可发送';
+    return '双向同步已启动，等待复制文本';
+  }
+
+  public async stopSession(message: string = '已停止同步'): Promise<void> {
+    ++this.serial;
+    this.starting = false;
+    const s = this.session;
+    this.session = null;
+    if (s) {
+      clearTimeout(s.expiry);
+      clearTimeout(s.timer);
+      s.pendingText = '';
+      this.releaseTime(s);
+      if (this.hasWatcher) {
+        this.hasWatcher = false;
+        try {
+          pasteboard.getSystemPasteboard().off('update', this.changed);
+        } catch (err) {
+          // 销毁窗口时系统可能已经移除监听。
+        }
+      }
+      s.client.cancel();
+    }
+    this.notify(message);
+    this.refreshWidget(0);
+    if (s && s.taskId >= 0 && this.context) {
+      this.removeTaskListeners();
+      const id = s.taskId;
+      s.taskId = -1;
+      await this.endTransfer(this.context, id);
+    }
+  }
+
+  /** 切回前台时先处理手机在其他应用中的复制，避免旧云端内容覆盖它。 */
+  public setForeground(value: boolean): void {
+    this.foreground = value;
+    const s = this.session;
+    if (!s || !this.active(s)) return;
+    if (!value) {
+      if (this.starting || !this.enterBackground(s)) return;
+      this.refreshWidget(s.deadline);
+      return;
+    }
+    if (s.backgroundSince >= 0) {
+      s.remainingQuota = Math.max(0, s.remainingQuota - Math.max(0, Date.now() - s.backgroundSince));
+      s.backgroundSince = -1;
+      s.deadline = s.sessionEnd;
+      this.scheduleExpiry(s);
+      this.refreshWidget(s.deadline);
+      this.notify(this.status.message);
+    }
+    if (!this.starting) {
+      s.deferredCount = -1;
+      this.changed();
+    }
+  }
+
+  private changed = (): void => {
+    const s = this.session;
+    if (!s || !this.active(s) || s.writing || !s.canRead) return;
+    if (this.hasNewCopy(s)) this.exchange(s);
+  };
+
+  /** 后台可能漏掉 update 通知。只比对变化计数，受限的同一份内容等回前台再读。 */
+  private hasNewCopy(s: SyncSession): boolean {
+    if (!s.canRead) return false;
+    const count = pasteboard.getSystemPasteboard().getChangeCount();
+    // 系统查询失败也会返回 0，不能把它当成一次复制。
+    if (count === 0 || count === s.changeCount || count === s.deferredCount) return false;
+    s.localChange = true;
+    return true;
+  }
+
+  /** 仅在有新复制内容时读取，启动前的手机剪贴板不会自动上传。 */
+  private async capture(s: SyncSession): Promise<void> {
+    const board = pasteboard.getSystemPasteboard();
+    const count = board.getChangeCount();
+    s.localChange = false;
+    if (count === 0 || count === s.changeCount) return;
+    s.deferredCount = -1;
+    s.pendingText = '';
+    try {
+      const data = await board.getData();
+      if (!this.active(s)) return;
+      if (count !== board.getChangeCount()) {
+        s.localChange = true;
+        return;
+      }
+      s.localChange = false;
+      const text = data.getPrimaryText();
+      if (!text || !text.trim()) {
+        if (this.foreground) {
+          s.changeCount = count;
+          this.notify('没有可发送的文本');
+        } else {
+          s.deferredCount = count;
+          this.notify('后台读取受限，切回应用后自动补发');
+        }
+        return;
+      }
+      s.changeCount = count;
+      s.pendingText = text;
+      s.pendingTime = Math.max(Date.now(), s.pendingTime + 1, s.lastDesktopTime + 1);
+    } catch (err) {
+      if (!this.active(s)) return;
+      s.deferredCount = count;
+      this.notify('暂时无法读取，切回应用后自动补发');
+    }
+  }
+
+  /** 串行发送与接收，更新中的本地复制优先于迟到的 GET。 */
+  private async exchange(s: SyncSession): Promise<void> {
+    if (!this.active(s) || s.busy) return;
+    clearTimeout(s.timer);
+    s.busy = true;
+    try {
+      if (s.localChange || this.hasNewCopy(s)) {
+        await this.capture(s);
+        if (!this.active(s) || s.localChange || !s.pendingText) return;
+      }
+      if (s.deferredCount >= 0) return;
+      if (s.pendingText) {
+        if (s.failures > 0) {
+          const latest = await s.client.fetchLiveText();
+          if (!this.active(s) || s.localChange) return;
+          if (!latest && s.client.getLastFetchCode() !== 404) {
+            this.retry(s, s.client.failureMessage(s.client.getLastFetchCode()));
+            return;
+          }
+          if (latest && latest.device === 'desktop' && latest.timestamp > s.pendingTime) {
+            s.pendingText = '';
+            s.failures = 0;
+            this.notify('电脑有更新的复制，正在接收');
+            return;
+          }
+        }
+        const result = await s.client.uploadLiveText(s.pendingText, s.pendingTime);
+        if (!this.active(s)) return;
+        if (!result.success) {
+          this.retry(s, result.message || '发送失败');
+          return;
+        }
+        s.pendingText = '';
+        s.failures = 0;
+        this.notify('手机文本已上传', false, '手机 → 电脑');
+        return;
+      }
+      const board = pasteboard.getSystemPasteboard();
+      const payload = await s.client.fetchLiveText();
+      if (!this.active(s) || s.localChange) return;
+      if (!payload && s.client.getLastFetchCode() !== 404) {
+        this.retry(s, s.client.failureMessage(s.client.getLastFetchCode()));
+        return;
+      }
+      if (s.failures > 0) this.notify(this.readyMessage(s));
+      s.failures = 0;
+      if (!payload || payload.device !== 'desktop' || payload.timestamp <= Math.max(s.lastDesktopTime, s.pendingTime)) return;
+      // 未读出的手机新内容应留给前台发送，不能被网络返回的旧值覆盖。
+      if (this.hasNewCopy(s)) return;
+      s.writing = true;
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, payload.text);
+      await board.setData(data);
+      if (!this.active(s)) return;
+      s.changeCount = board.getChangeCount();
+      s.lastDesktopTime = payload.timestamp;
+      this.notify('电脑文本已写入手机，可直接粘贴', false, '电脑 → 手机');
+    } catch (err) {
+      if (this.active(s)) this.retry(s, '剪贴板暂不可用');
+    } finally {
+      s.writing = false;
+      s.busy = false;
+      if (this.active(s)) {
+        const delay = s.localChange ? 0 : Math.min(POLL_MS * Math.pow(2, s.failures), 10000);
+        s.timer = setTimeout(() => {
+          this.exchange(s);
+        }, delay);
+      }
+    }
+  }
+
+  private retry(s: SyncSession, message: string): void {
+    s.failures = Math.min(3, s.failures + 1);
+    this.notify(message + '，稍后重试');
   }
 }

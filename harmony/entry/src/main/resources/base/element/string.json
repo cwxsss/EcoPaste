@@ -2,11 +2,11 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "EcoPaste 鸿蒙端剪贴板无感同步"
+      "value": "EcoPaste 鸿蒙端 3 分钟双向剪贴板同步"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "EcoPaste 随行同步"
+      "value": "EcoPaste 双向同步"
     },
     {
       "name": "EntryAbility_label",
@@ -14,7 +14,7 @@
     },
     {
       "name": "pasteboard_reason",
-      "value": "用于读取与写入系统剪贴板，实现跨设备无感粘贴"
+      "value": "用于在用户启动同步时读取与写入系统剪贴板"
     },
     {
       "name": "widget_display_name",
@@ -22,7 +22,7 @@
     },
     {
       "name": "widget_desc",
-      "value": "桌面快捷查看、推送与拉取剪贴板"
+      "value": "桌面一键启动 3 分钟双向剪贴板同步"
     }
   ]
 }
