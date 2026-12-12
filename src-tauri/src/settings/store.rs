@@ -156,12 +156,32 @@ fn load_from_disk(path: &Path) -> Option<Settings> {
         serde_json::from_str::<Settings>(&content)
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
     }) {
-        Ok(settings) => Some(settings),
+        Ok(settings) => {
+            #[cfg(target_os = "windows")]
+            let settings = migrate_reuse_order(path, settings);
+            Some(settings)
+        }
         Err(err) => {
             log::warn!("settings file {path:?} unreadable, using defaults: {err}");
             Some(Settings::default())
         }
     }
+}
+
+/// 只迁移旧版最近使用排序。后续手动关闭开关或自定义排序均保留。
+#[cfg(target_os = "windows")]
+fn migrate_reuse_order(path: &Path, mut settings: Settings) -> Settings {
+    let content = &mut settings.clipboard.content;
+    if !content.reuse_order_initialized {
+        if content.sort == crate::db::models::ClipboardItemSort::UpdatedAt {
+            content.update_on_reuse = true;
+        }
+        content.reuse_order_initialized = true;
+        if let Err(err) = write_atomic(path, &settings) {
+            log::warn!("failed to persist reuse ordering preference: {err}");
+        }
+    }
+    settings
 }
 
 /// 写入策略：把新内容写到 tmp 后 rename 成主文件；rename 在同一文件系统下是原子的。
@@ -304,6 +324,37 @@ mod tests {
         assert!(validate_settings(&settings).is_ok());
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn reuse_order_is_migrated_once_without_overriding_later_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for (sort, enabled) in [
+            ("updatedAtDesc", true),
+            ("createdAtDesc", false),
+            ("useCountDesc", false),
+        ] {
+            let old = serde_json::json!({
+                "general": {"autoStart": true},
+                "clipboard": {"content": {"sort": sort, "updateOnReuse": false}}
+            });
+            fs::write(&path, old.to_string()).unwrap();
+            let mut upgraded = load_from_disk(&path).unwrap();
+            assert_eq!(upgraded.clipboard.content.update_on_reuse, enabled);
+            assert!(upgraded.general.auto_start);
+            assert!(
+                load_from_disk(&path)
+                    .unwrap()
+                    .clipboard
+                    .content
+                    .reuse_order_initialized
+            );
+            upgraded.clipboard.content.update_on_reuse = false;
+            write_atomic(&path, &upgraded).unwrap();
+            assert_eq!(load_from_disk(&path).unwrap(), upgraded);
+        }
+    }
+
     #[test]
     fn missing_fields_fall_back_to_defaults() {
         let partial = r#"{"general": {"autoStart": true}}"#;
@@ -331,7 +382,10 @@ mod tests {
         assert!(parsed.clipboard.content.delete_favorite_confirm);
         assert!(!parsed.clipboard.content.delete_pinned_items);
         assert!(parsed.clipboard.content.delete_pinned_confirm);
-        assert!(!parsed.clipboard.content.update_on_reuse);
+        assert_eq!(
+            parsed.clipboard.content.update_on_reuse,
+            cfg!(target_os = "windows")
+        );
         assert_eq!(parsed.clipboard.history.cleanup_interval_hours, 0);
         assert!(parsed.clipboard.window.scroll_to_top_on_open);
         assert_eq!(

@@ -36,6 +36,7 @@ pub(crate) mod test_support {
             .await
             .expect("failed to run migrations on in-memory sqlite");
 
+        super::init::ensure_list_indexes(&pool).await.unwrap();
         pool
     }
 }

@@ -14,7 +14,7 @@ use tokio::sync::Notify;
 
 use crate::clipboard::{WritebackGuard, CLIPBOARD_UPDATED_EVENT};
 use crate::core::{AppError, Result};
-use crate::db::items::{content_hash, find_item_by_content_hash, upsert_item};
+use crate::db::items::{content_hash, upsert_item};
 use crate::db::models::{ClipboardItem, ClipboardKind, Platform};
 use crate::settings::SettingsStore;
 use crate::webdav::client::WebDavClient;
@@ -304,51 +304,50 @@ async fn pull_remote_live_text(
         .map_err(|err| AppError::Clipboard(err.to_string()))?;
 
     let pool = app.state::<crate::db::DatabaseState>().pool().await;
-    if find_item_by_content_hash(&pool, &text_hash)
-        .await?
-        .is_none()
-    {
-        let now = Utc::now();
-        let item = ClipboardItem {
-            id: uuid::Uuid::new_v4().to_string(),
-            kind: ClipboardKind::Text,
-            sub_kind: None,
-            group_id: None,
-            source_app_id: None,
-            content: payload.text.clone(),
-            content_hash: text_hash,
-            search_text: Some(payload.text.clone()),
-            summary: Some(payload.text.chars().take(256).collect()),
-            file_types: None,
-            size: Some(payload.text.len() as i64),
-            width: None,
-            height: None,
-            use_count: 1,
-            is_favorite: false,
-            is_pinned: false,
-            is_sensitive: false,
-            #[cfg(target_os = "windows")]
-            platform: Platform::Windows,
-            #[cfg(target_os = "macos")]
-            platform: Platform::Macos,
-            note: Some("来自 HarmonyOS 鸿蒙手机".to_owned()),
-            created_at: now,
-            updated_at: now,
-            source_app_name: None,
-            source_app_icon_file: None,
-            source_app_icon_path: None,
-            image_thumbnail_path: None,
-            file_entries: None,
-            files_preview_kind: None,
-            available_actions: Vec::new(),
-            display_created_at: String::new(),
-            color_preview: None,
-        };
-        upsert_item(&pool, &item).await?;
-    }
+    // 手机再次复制已有内容时复用原行并刷新最近使用时间，保持收藏、备注和分组。
+    let now = Utc::now();
+    let item = ClipboardItem {
+        id: uuid::Uuid::new_v4().to_string(),
+        kind: ClipboardKind::Text,
+        sub_kind: None,
+        group_id: None,
+        source_app_id: None,
+        content: payload.text.clone(),
+        content_hash: text_hash,
+        search_text: Some(payload.text.clone()),
+        summary: Some(payload.text.chars().take(256).collect()),
+        file_types: None,
+        size: Some(payload.text.len() as i64),
+        width: None,
+        height: None,
+        use_count: 1,
+        is_favorite: false,
+        is_pinned: false,
+        is_sensitive: false,
+        #[cfg(target_os = "windows")]
+        platform: Platform::Windows,
+        #[cfg(target_os = "macos")]
+        platform: Platform::Macos,
+        note: Some("来自 HarmonyOS 鸿蒙手机".to_owned()),
+        created_at: now,
+        updated_at: now,
+        source_app_name: None,
+        source_app_icon_file: None,
+        source_app_icon_path: None,
+        image_thumbnail_path: None,
+        file_entries: None,
+        files_preview_kind: None,
+        available_actions: Vec::new(),
+        display_created_at: String::new(),
+        color_preview: None,
+    };
+    let result = upsert_item(&pool, &item).await?;
 
     last_seen_ts.store(payload.timestamp, Ordering::Release);
-    let _ = app.emit(CLIPBOARD_UPDATED_EVENT, serde_json::json!({ "live": true }));
+    let _ = app.emit(
+        CLIPBOARD_UPDATED_EVENT,
+        serde_json::json!({ "live": true, "kind": "text", "deduplicated": result.deduplicated }),
+    );
     log::info!(
         "webdav: live clipboard text from HarmonyOS applied to desktop (len: {})",
         payload.text.len()

@@ -71,6 +71,7 @@ interface ClipboardUpdatedPayload {
   id?: string;
   imported?: boolean;
   kind?: ClipboardKind;
+  restored?: boolean;
 }
 
 interface ClipboardMenuActionPayload {
@@ -233,41 +234,25 @@ const List: FC = () => {
       return;
     }
 
-    if (payload.imported) {
+    if (payload.imported || payload.restored) {
       closePreview("backupImport");
       setSelectedId(null);
       requestReloadAtTop();
       return;
     }
 
-    if (payload.deduplicated) {
-      if (
-        !shouldRefreshCurrentGroup(
-          clipboardViewState.range,
-          clipboardViewState.category,
-          clipboardViewState.groupId,
-          payload.kind,
-        )
-      ) {
-        return;
-      }
-
-      requestReloadAtTop();
-      return;
-    }
-
+    // 已有行可能属于收藏或自定义分组，复用后这些视图也需要重新排序。
     if (
-      !shouldRefreshCurrentGroup(
+      payload.deduplicated ||
+      shouldRefreshCurrentGroup(
         clipboardViewState.range,
         clipboardViewState.category,
         clipboardViewState.groupId,
         payload.kind,
       )
     ) {
-      return;
+      requestReloadAtTop();
     }
-
-    requestReloadAtTop();
   };
 
   useTauriListen<ClipboardUpdatedPayload>(
@@ -300,7 +285,16 @@ const List: FC = () => {
       selectRangeOnOpen !== WINDOW_OPEN_SELECTION_PRESERVE ||
       selectCategoryOnOpen !== WINDOW_OPEN_SELECTION_PRESERVE ||
       selectGroupOnOpen !== WINDOW_OPEN_SELECTION_PRESERVE;
-    if (!scrollToTopOnOpen && !shouldResetSelection) return;
+    if (!scrollToTopOnOpen && !shouldResetSelection) {
+      consumeDeferredReloadAtTop();
+      return;
+    }
+
+    const previous = {
+      category: clipboardViewState.category,
+      groupId: clipboardViewState.groupId,
+      range: clipboardViewState.range,
+    };
 
     closePreview("windowOpenReset");
 
@@ -321,10 +315,18 @@ const List: FC = () => {
       clipboardViewState.groupId = openGroupId;
     }
 
-    if (!scrollToTopOnOpen) return;
-
-    setSelectedId(null);
-    virtuosoRef.current?.scrollToIndex({ behavior: "auto", index: 0 });
+    // 切换筛选本身就会重新查询，避免额外请求一次旧分组。
+    if (
+      previous.range !== clipboardViewState.range ||
+      previous.category !== clipboardViewState.category ||
+      previous.groupId !== clipboardViewState.groupId
+    ) {
+      deferredReloadRef.current = false;
+    }
+    if (scrollToTopOnOpen) {
+      setSelectedId(null);
+      virtuosoRef.current?.scrollToIndex({ behavior: "auto", index: 0 });
+    }
     consumeDeferredReloadAtTop();
   };
 
@@ -766,7 +768,8 @@ const List: FC = () => {
    * 消费已有 pending；用于窗口回顶偏好或用户手动回到顶部后的补刷。
    */
   function consumeDeferredReloadAtTop() {
-    if (!deferredReloadRef.current) return;
+    if (!clipboardWindowVisibleRef.current || !deferredReloadRef.current)
+      return;
 
     requestReloadAtTop();
   }

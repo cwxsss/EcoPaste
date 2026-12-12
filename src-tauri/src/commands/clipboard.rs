@@ -423,6 +423,9 @@ pub async fn paste_clipboard_item(
     crate::clipboard::write_to_clipboard(&store, guard.inner().as_ref(), &item, write_plain)?;
     mark_item_reused_if_enabled(&app, &pool, &id, item.kind).await?;
 
+    #[cfg(target_os = "windows")]
+    let paste_target = window::windows::take_pre_edit_target();
+
     if window::is_clipboard_window_pinned() {
         // 固定时窗口保持可见：macOS 上 panel 仍是 key window 会吞掉 ⌘V，需先 resign key
         // 让键焦点回到前台 App 的窗口；Windows 剪贴板窗口 focusable=false，无需处理。
@@ -438,6 +441,13 @@ pub async fn paste_clipboard_item(
     // 会赶在 panel 真正 order_out / 让出 key 前命中 panel 自己（webview 吞掉）。
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
+    #[cfg(target_os = "windows")]
+    if let Some(target) = paste_target {
+        if !target.ready_for_paste().await {
+            log::debug!("skip paste after foreground target changed");
+            return Ok(());
+        }
+    }
     crate::keystroke::simulate_paste()?;
 
     // 固定窗口下粘贴完把 key 拿回来，让用户继续用键盘 / 列表操作；

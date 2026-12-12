@@ -10,6 +10,7 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize};
 use crate::core::Result;
 
 const STATE_FILENAME: &str = "window-state.json";
+const MIN_RESTORABLE_SIDE: u32 = 100;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WindowState {
@@ -17,6 +18,12 @@ pub struct WindowState {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+}
+
+impl WindowState {
+    fn is_restorable(&self) -> bool {
+        self.width >= MIN_RESTORABLE_SIDE && self.height >= MIN_RESTORABLE_SIDE
+    }
 }
 
 pub struct WindowStateStore {
@@ -123,19 +130,32 @@ pub fn save_window_state(app: &AppHandle, label: &str) -> Result<()> {
         .get_webview_window(label)
         .ok_or_else(|| anyhow::anyhow!("window not found: {label}"))?;
 
+    // Windows 最小化时可能仍报告正常尺寸，但位置已移到系统保留的负坐标。
+    #[cfg(target_os = "windows")]
+    if window.is_minimized().unwrap_or(false) {
+        return Ok(());
+    }
+
     let pos = window.outer_position().map_err(|e| anyhow::anyhow!(e))?;
     let size = window.inner_size().map_err(|e| anyhow::anyhow!(e))?;
 
+    let state = WindowState {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+    };
+    if !state.is_restorable() {
+        log::warn!(
+            "skip saving degraded window state for {label}: {}x{}",
+            state.width,
+            state.height
+        );
+        return Ok(());
+    }
+
     let store = app.state::<WindowStateStore>();
-    store.save(
-        label,
-        WindowState {
-            x: pos.x,
-            y: pos.y,
-            width: size.width,
-            height: size.height,
-        },
-    )
+    store.save(label, state)
 }
 
 /// 恢复窗口的尺寸 + 位置。无存档返回 `Ok(false)`。
@@ -148,6 +168,14 @@ pub fn restore_window_state(app: &AppHandle, label: &str) -> Result<bool> {
     let Some(state) = store.get(label) else {
         return Ok(false);
     };
+    if !state.is_restorable() {
+        log::warn!(
+            "ignore degraded window state for {label}: {}x{}",
+            state.width,
+            state.height
+        );
+        return Ok(false);
+    }
 
     let window = app
         .get_webview_window(label)
@@ -177,4 +205,31 @@ pub fn restore_window_state(app: &AppHandle, label: &str) -> Result<bool> {
     }
 
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(width: u32, height: u32) -> WindowState {
+        WindowState {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn degraded_window_sizes_are_not_restorable() {
+        assert!(!state(0, 0).is_restorable());
+        assert!(!state(99, 600).is_restorable());
+        assert!(!state(960, 99).is_restorable());
+    }
+
+    #[test]
+    fn normal_window_sizes_are_restorable() {
+        assert!(state(MIN_RESTORABLE_SIDE, MIN_RESTORABLE_SIDE).is_restorable());
+        assert!(state(960, 600).is_restorable());
+    }
 }

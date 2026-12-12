@@ -714,6 +714,105 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeated_copy_and_history_reuse_move_original_below_pins() {
+        let pool = memory_pool().await;
+        let mut pinned = sample_item("pinned");
+        pinned.is_pinned = true;
+        let mut a = sample_item("a");
+        a.is_favorite = true;
+        a.note = Some("keep".into());
+        let mut b = sample_item("b");
+        b.updated_at = DateTime::from_timestamp(1_700_000_010, 0).unwrap();
+        for item in [&pinned, &a, &b] {
+            insert_item(&pool, item).await.unwrap();
+        }
+        let q = ClipboardItemQuery::default();
+        assert_eq!(
+            ids(&query_items(&pool, &q).await.unwrap()),
+            ["pinned", "b", "a"]
+        );
+        increment_item_use_count(&pool, "a").await.unwrap();
+        let rows = query_items(&pool, &q).await.unwrap();
+        assert_eq!(ids(&rows), ["pinned", "a", "b"]);
+        assert_eq!(rows[1].created_at, a.created_at);
+        assert!(rows[1].is_favorite);
+        assert_eq!(rows[1].note, a.note);
+        assert_eq!(rows[1].use_count, 2);
+        sqlx::query("UPDATE clipboard_items SET updated_at = ? WHERE id = 'a'")
+            .bind(a.updated_at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let duplicate = upsert_item(&pool, &sample_item("a")).await.unwrap();
+        assert!(duplicate.deduplicated);
+        let rows = query_items(&pool, &q).await.unwrap();
+        assert_eq!(ids(&rows), ["pinned", "a", "b"]);
+        assert_eq!(rows[1].use_count, 3);
+        assert_eq!(rows[1].note, a.note);
+    }
+
+    #[tokio::test]
+    async fn list_indexes_are_idempotent_and_leave_history_and_migrations_intact() {
+        let pool = memory_pool().await;
+        for statement in [
+            "DROP INDEX idx_clipboard_items_list_created",
+            "DROP INDEX idx_clipboard_items_list_updated",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        insert_item(&pool, &sample_item("old")).await.unwrap();
+        insert_item(&pool, &sample_item("new")).await.unwrap();
+        let before = query_items(&pool, &ClipboardItemQuery::default())
+            .await
+            .unwrap();
+        let versions = "SELECT version FROM _sqlx_migrations ORDER BY version";
+        let previous = sqlx::query_scalar::<_, i64>(versions)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            crate::db::init::ensure_list_indexes(&pool).await.unwrap();
+        }
+        let after = query_items(&pool, &ClipboardItemQuery::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&after), ids(&before));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(versions)
+                .fetch_all(&pool)
+                .await
+                .unwrap(),
+            previous
+        );
+        for (sort, index) in [
+            ("created_at DESC", "idx_clipboard_items_list_created"),
+            (
+                "updated_at DESC, clipboard_items.created_at DESC",
+                "idx_clipboard_items_list_updated",
+            ),
+        ] {
+            let mut sql = QueryBuilder::<Sqlite>::new("EXPLAIN QUERY PLAN ");
+            sql.push(LIST_SELECT_ITEM)
+                .push(" WHERE 1 = 1 ORDER BY clipboard_items.is_pinned DESC, clipboard_items.")
+                .push(sort)
+                .push(" LIMIT 30 OFFSET 0");
+            let plan: Vec<String> = sql
+                .build_query_as::<(i64, i64, i64, String)>()
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(_, _, _, detail)| detail)
+                .collect();
+            assert!(plan.iter().any(|detail| detail.contains(index)), "{plan:?}");
+            assert!(
+                !plan.iter().any(|detail| detail.contains("TEMP B-TREE")),
+                "{plan:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn query_filters_by_kind() {
         let pool = memory_pool().await;
         let mut text = sample_item("text");

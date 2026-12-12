@@ -355,6 +355,10 @@ pub struct Content {
     pub auto_favorite: bool,
     /// 从历史中复制 / 粘贴时，是否刷新使用次数与 `updated_at`。
     pub update_on_reuse: bool,
+    /// 旧版将关闭状态写为默认值，Windows 仅在升级时调整一次。
+    #[cfg(target_os = "windows")]
+    #[serde(default)]
+    pub reuse_order_initialized: bool,
     /// 历史列表默认排序，和 `ClipboardItemQuery.sort` 使用同一套契约字面量。
     pub sort: ClipboardItemSort,
     /// 列表项悬停操作按钮（仅保存已启用项，顺序按 `item_action_order` 过滤）。
@@ -380,7 +384,9 @@ impl Default for Content {
             delete_pinned_confirm: true,
             delete_favorite_items_only_in_favorite_group: true,
             auto_favorite: false,
-            update_on_reuse: false,
+            update_on_reuse: cfg!(target_os = "windows"),
+            #[cfg(target_os = "windows")]
+            reuse_order_initialized: true,
             sort: ClipboardItemSort::UpdatedAt,
             item_actions: vec![
                 ItemAction::Copy,

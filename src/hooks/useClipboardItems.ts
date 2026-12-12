@@ -33,6 +33,7 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
   const totalRef = useRef(0);
   const loadingRangesRef = useRef<ClipboardItemsRange[]>([]);
   const loadedInitialRef = useRef(false);
+  const replacePendingRef = useRef(false);
   const viewRangeRef = useRef<ClipboardItemsRange>({
     end: PAGE_SIZE - 1,
     start: 0,
@@ -76,25 +77,8 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
     setLoadingRangeCount(loadingRangesRef.current.length);
   }, []);
 
-  const fetchRange = useCallback(
-    async (
-      rawStartIndex: number,
-      rawEndIndex: number,
-      options: FetchRangeOptions,
-    ) => {
-      const range = normalizeFetchRange(
-        rawStartIndex,
-        rawEndIndex,
-        totalRef.current,
-      );
-      if (range === null) return;
-
-      const currentItems = itemsRef.current;
-      if (!options.force) {
-        if (isRangeLoaded(currentItems, range)) return;
-        if (hasCoveringLoadingRange(loadingRangesRef.current, range)) return;
-      }
-
+  const fetchPage = useCallback(
+    async (range: ClipboardItemsRange, options: FetchRangeOptions) => {
       addLoadingRange(range);
 
       try {
@@ -107,9 +91,11 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
         if (options.token !== requestTokenRef.current) return;
 
         const nextTotal = Math.max(0, page.total);
-        const nextItems = options.replace
+        const nextItems = replacePendingRef.current
           ? new Map<number, ClipboardItem>()
           : new Map(itemsRef.current);
+
+        replacePendingRef.current = false;
 
         page.list.forEach((item, offset) => {
           const index = range.start + offset;
@@ -133,6 +119,8 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
       } finally {
         if (options.token === requestTokenRef.current) {
           removeLoadingRange(range);
+          if (!loadingRangesRef.current.length)
+            replacePendingRef.current = false;
           setLoading(false);
         }
       }
@@ -144,6 +132,34 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
       commitTotal,
       removeLoadingRange,
     ],
+  );
+
+  const fetchRange = useCallback(
+    (start: number, end: number, options: FetchRangeOptions) => {
+      const range = normalizeFetchRange(
+        start,
+        end,
+        options.replace && start <= 0 ? 0 : totalRef.current,
+      );
+      if (!range) return;
+
+      // 旧数据留在屏幕上直到新查询首次返回，避免翻页先返回时又被首屏响应清空。
+      if (options.replace) replacePendingRef.current = true;
+      if (options.force) {
+        void fetchPage(range, options);
+        return;
+      }
+
+      const missing = missingRanges(
+        range,
+        replacePendingRef.current ? null : itemsRef.current,
+        loadingRangesRef.current,
+      );
+      for (const part of missing) {
+        void fetchPage(part, options);
+      }
+    },
+    [fetchPage],
   );
 
   const reload = useCallback(() => {
@@ -262,6 +278,10 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
       const removeIndex = getItemIndexById(id);
       if (removeIndex === null) return;
 
+      // 删除使后续行的 offset 全部变化，旧预取响应不能再写回。
+      requestTokenRef.current += 1;
+      resetLoadingRanges();
+      replacePendingRef.current = false;
       const nextItems = new Map<number, ClipboardItem>();
       for (const [index, item] of itemsRef.current) {
         if (item.id === id) continue;
@@ -282,7 +302,13 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
         },
       );
     },
-    [commitItems, commitTotal, fetchRange, getItemIndexById],
+    [
+      commitItems,
+      commitTotal,
+      fetchRange,
+      getItemIndexById,
+      resetLoadingRanges,
+    ],
   );
 
   const patchItemById = useCallback(
@@ -360,24 +386,32 @@ function normalizeFetchRange(
   };
 }
 
-function isRangeLoaded(
-  items: Map<number, ClipboardItem>,
+/**
+ * 虚拟列表相邻预取区间经常重叠。只补缺失片段，跳过已有行和正在请求的行。
+ */
+function missingRanges(
   range: ClipboardItemsRange,
+  items: Map<number, ClipboardItem> | null,
+  pending: ClipboardItemsRange[],
 ) {
+  const missing: ClipboardItemsRange[] = [];
+  let current: ClipboardItemsRange | null = null;
+
   for (let index = range.start; index <= range.end; index += 1) {
-    if (!items.has(index)) return false;
+    const covered = pending.some((part) => {
+      return part.start <= index && index <= part.end;
+    });
+    if (covered || items?.has(index)) {
+      current = null;
+    } else if (current) {
+      current.end = index;
+    } else {
+      current = { end: index, start: index };
+      missing.push(current);
+    }
   }
 
-  return true;
-}
-
-function hasCoveringLoadingRange(
-  ranges: ClipboardItemsRange[],
-  target: ClipboardItemsRange,
-) {
-  return ranges.some((range) => {
-    return range.start <= target.start && range.end >= target.end;
-  });
+  return missing;
 }
 
 function trimCache(

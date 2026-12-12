@@ -180,10 +180,13 @@ pub fn hide_window(app_handle: &AppHandle, label: &str) -> Result<()> {
 
 pub fn toggle_window(app_handle: &AppHandle, label: &str) -> Result<()> {
     // 已销毁的按需窗口（如空闲超时后的 preference）取不到实例，视为不可见 → 走 show 重建。
-    let visible = app_handle
-        .get_webview_window(label)
-        .and_then(|window| window.is_visible().ok())
-        .unwrap_or(false);
+    let visible = app_handle.get_webview_window(label).is_some_and(|window| {
+        #[cfg(target_os = "windows")]
+        if window.is_minimized().unwrap_or(false) {
+            return false;
+        }
+        window.is_visible().unwrap_or(false)
+    });
     if visible {
         hide_window(app_handle, label)
     } else {

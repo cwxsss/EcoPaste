@@ -1,5 +1,6 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import type { FC, ImgHTMLAttributes } from "react";
+import { useUnmount } from "ahooks";
+import { type FC, type ImgHTMLAttributes, useRef, useState } from "react";
 import { cn } from "@/utils/cn";
 
 interface AssetImageProps
@@ -8,33 +9,53 @@ interface AssetImageProps
   protocol?: string;
 }
 
+const RETRY_DELAYS = [80, 240];
+
 /**
- * 统一渲染 Tauri 本地文件图片：输入文件路径，内部转成 webview 可加载 URL。
+ * 以资源地址隔离重试状态，虚拟列表复用卡片时取消旧图片的重试。
  */
 const AssetImage: FC<AssetImageProps> = (props) => {
-  const { alt, protocol, src, className, ...rest } = props;
-
+  const { protocol, src, ...rest } = props;
   if (!src) return null;
+
+  const url = convertFileSrc(src, protocol);
+  return <RetryableImage key={url} src={url} {...rest} />;
+};
+
+/**
+ * 短暂的文件占用或 WebView 负缓存可能使首次加载失败，最多补试两次。
+ */
+const RetryableImage: FC<ImgHTMLAttributes<HTMLImageElement>> = (props) => {
+  const { alt, className, onError, src, ...rest } = props;
+  const [attempt, setAttempt] = useState(0);
+  const timer = useRef<number | null>(null);
+
+  useUnmount(() => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+  });
+
+  const handleError: NonNullable<typeof onError> = (event) => {
+    if (timer.current !== null) return;
+    if (attempt >= RETRY_DELAYS.length) {
+      onError?.(event);
+      return;
+    }
+
+    timer.current = window.setTimeout(() => {
+      timer.current = null;
+      setAttempt(attempt + 1);
+    }, RETRY_DELAYS[attempt]);
+  };
 
   return (
     <img
       alt={alt}
-      src={toAssetUrl(src, protocol)}
+      onError={handleError}
+      src={attempt ? `${src}?retry=${attempt}` : src}
       {...rest}
       className={cn("pointer-events-none", className)}
     />
   );
-};
-
-/**
- * 把本地文件路径转为 webview 可访问地址；空路径返回空字符串以避免异常。
- */
-const toAssetUrl = (filePath?: string | null, protocol?: string) => {
-  if (!filePath) return "";
-
-  if (!protocol) return convertFileSrc(filePath);
-
-  return convertFileSrc(filePath, protocol);
 };
 
 export default AssetImage;

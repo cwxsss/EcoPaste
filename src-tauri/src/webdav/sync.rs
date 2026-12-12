@@ -302,17 +302,25 @@ pub async fn restore_from_webdav(app: &AppHandle) -> Result<WebDavRestoreResult>
 
                     if item.kind == ClipboardKind::Image {
                         let file_name = &item.content;
+                        let Some(digest) = file_name.strip_suffix(".png") else {
+                            continue;
+                        };
+                        if digest.len() < 2 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        {
+                            continue;
+                        }
                         let local_image_path = image_store.origin_path(file_name);
-                        if !local_image_path.exists() {
+                        if !local_image_path.is_file() {
                             let remote_image_path = format!("{images_dir}/{file_name}");
-                            if let Ok(Some(img_bytes)) = client.get(&remote_image_path).await {
-                                if let Some(parent) = local_image_path.parent() {
-                                    let _ = fs::create_dir_all(parent);
-                                }
-                                if fs::write(&local_image_path, img_bytes).is_ok() {
-                                    restored_images_count += 1;
-                                }
+                            let Ok(Some(bytes)) = client.get(&remote_image_path).await else {
+                                log::warn!("skipping unavailable WebDAV image {file_name}");
+                                continue;
+                            };
+                            if let Err(err) = image_store.restore_origin(file_name, &bytes) {
+                                log::warn!("skipping invalid WebDAV image {file_name}: {err}");
+                                continue;
                             }
+                            restored_images_count += 1;
                         }
                     }
 

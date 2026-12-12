@@ -13,6 +13,7 @@
 //! 缩略图的解码/缩放/编码不在复制热路径上——`store` 只写原图，缩略图由
 //! [`ImageStore::ensure_thumbnail`] 在前端首次取图时懒生成并缓存。
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -98,6 +99,20 @@ impl ImageStore {
         })
     }
 
+    /// WebDAV 和本地复制共用同一落盘流程，兼容早期备份中的短哈希文件名。
+    pub(crate) fn restore_origin(&self, file_name: &str, bytes: &[u8]) -> Result<()> {
+        let digest = file_name.strip_suffix(".png").unwrap_or_default();
+        if digest.len() < 2
+            || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+            || (digest.len() == 64 && !digest.eq_ignore_ascii_case(&blake3_hex(bytes)))
+        {
+            return Err(AppError::Clipboard("invalid backup image".into()));
+        }
+
+        write_if_absent(&self.origin_path(file_name), bytes)
+    }
+
     /// 确保缩略图存在并返回其绝对路径：已存在直接返回；否则读原图 → 解码 → 缩放 → 编码 PNG → 落盘。
     ///
     /// 供 `get_clipboard_image_path(thumbnail=true)` 调用。把生成放在「读」而非「写」侧，
@@ -179,16 +194,31 @@ fn blake3_hex(bytes: &[u8]) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
-/// 写文件（自动建分片目录）；目标已存在则跳过，保证幂等且不重复 IO。
+/// 同目录暂存后原子替换，读者只看到完整图片。按哈希命名的旧文件若长度异常则重新写入。
 fn write_if_absent(path: &Path, bytes: &[u8]) -> Result<()> {
-    if path.exists() {
+    let complete = || {
+        path.metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() == bytes.len() as u64)
+    };
+    if complete() {
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create image dir {parent:?}"))?;
+    let parent = path.parent().context("missing image directory")?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("failed to create image dir {parent:?}"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("failed to create temporary image in {parent:?}"))?;
+    temp.write_all(bytes)
+        .with_context(|| format!("failed to write image {path:?}"))?;
+    temp.flush().context("failed to flush image")?;
+    if let Err(error) = temp.persist(path) {
+        // 另一个写入者可能已发布同一张图，Windows 上此时替换可能因共享限制失败。
+        if !complete() {
+            return Err(anyhow::Error::new(error.error)
+                .context(format!("failed to publish image {path:?}"))
+                .into());
+        }
     }
-    std::fs::write(path, bytes).with_context(|| format!("failed to write image {path:?}"))?;
     Ok(())
 }
 
@@ -243,6 +273,48 @@ mod tests {
         let dir = tempdir_guard::TempDir::new();
         let store = ImageStore::for_test(dir.path().join("resources").join("clipboard-images"));
         (dir, store)
+    }
+
+    #[test]
+    fn concurrent_image_writes_repair_truncation_and_leave_no_temporary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.png");
+        let bytes = sample_png(100, 90);
+        std::fs::write(&path, &bytes[..10]).unwrap();
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    write_if_absent(&path, &bytes).unwrap();
+                    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+                });
+            }
+        });
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn failed_publish_cleans_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blocked.png");
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_if_absent(&path, b"data").is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn restored_image_must_match_its_content_address() {
+        let (_dir, store) = temp_store();
+        let png = sample_png(15, 8);
+        let name = format!("{}.png", blake3_hex(&png));
+        assert!(store.restore_origin("../bad.png", &png).is_err());
+        assert!(store.restore_origin(&name, &png[..12]).is_err());
+        assert!(!store.origin_path(&name).exists());
+        store.restore_origin(&name, &png).unwrap();
+        assert_eq!(std::fs::read(store.origin_path(&name)).unwrap(), png);
+        store.restore_origin("abcdef0123.png", &png).unwrap();
     }
 
     #[test]

@@ -8,9 +8,57 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow, Set
 
 use super::{get_window, CLIPBOARD_WINDOW_LABEL};
 use crate::core::Result;
-use crate::{keyboard, mouse};
+use crate::{keyboard, mouse, uia::FocusCapture};
 
-static PRE_EDIT_FOREGROUND_HWND: Mutex<Option<isize>> = Mutex::new(None);
+static PRE_EDIT: Mutex<Option<PasteTarget>> = Mutex::new(None);
+
+/// 窗口和控件一起移交给本次粘贴，后续失焦、隐藏不会误清除它。
+pub struct PasteTarget {
+    target: isize,
+    clipboard: isize,
+    element: Option<FocusCapture>,
+}
+
+impl PasteTarget {
+    /// 用户已切到其他应用时，不再激活旧目标。
+    fn may_restore(&self, foreground: isize) -> bool {
+        foreground == self.clipboard || foreground == self.target
+    }
+
+    /// 先恢复目标窗口，再按需恢复浏览器等应用内的具体控件。
+    fn restore(&self) -> bool {
+        let target = HWND(self.target);
+        let foreground = unsafe { GetForegroundWindow() };
+        if !self.may_restore(foreground.0) || !unsafe { IsWindow(target).as_bool() } {
+            return false;
+        }
+        if foreground != target && !unsafe { SetForegroundWindow(target).as_bool() } {
+            return false;
+        }
+        if !self.in_foreground() {
+            return false;
+        }
+        if let Some(element) = &self.element {
+            element.restore(self.target);
+        }
+        self.in_foreground()
+    }
+
+    fn in_foreground(&self) -> bool {
+        unsafe { IsWindow(HWND(self.target)).as_bool() && GetForegroundWindow().0 == self.target }
+    }
+
+    /// 仅在需要恢复编辑控件时等待焦点切换，发送前再检查一次前台窗口。
+    pub async fn ready_for_paste(&self) -> bool {
+        if !self.restore() {
+            return false;
+        }
+        if self.element.is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        }
+        self.in_foreground()
+    }
+}
 
 pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
     let window = get_window(app_handle, label)?;
@@ -18,7 +66,7 @@ pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
         window
             .set_focusable(false)
             .map_err(|e| anyhow::anyhow!(e))?;
-        clear_pre_edit_foreground();
+        take_pre_edit_target();
     }
 
     window.show().map_err(|e| anyhow::anyhow!(e))?;
@@ -48,7 +96,7 @@ pub fn set_clipboard_window_editing(app_handle: &AppHandle, editing: bool) -> Re
         return Ok(());
     }
 
-    let should_restore_foreground = unsafe { GetForegroundWindow() == hwnd };
+    let target = take_pre_edit_target();
     window
         .set_focusable(false)
         .map_err(|e| anyhow::anyhow!(e))?;
@@ -58,10 +106,8 @@ pub fn set_clipboard_window_editing(app_handle: &AppHandle, editing: bool) -> Re
         mouse::enable_outside_click_hide(app_handle);
     }
 
-    if should_restore_foreground {
-        restore_pre_edit_foreground(hwnd);
-    } else {
-        clear_pre_edit_foreground();
+    if let Some(target) = target {
+        target.restore();
     }
 
     Ok(())
@@ -74,7 +120,7 @@ pub fn hide_window(app_handle: &AppHandle, label: &str) -> Result<()> {
         if let Err(err) = window.set_focusable(false) {
             log::warn!("reset clipboard window focusable on hide failed: {err:?}");
         }
-        clear_pre_edit_foreground();
+        take_pre_edit_target();
         keyboard::disable_navigation_keys();
         mouse::disable_outside_click_hide();
         crate::menu::context_window::hide(app_handle);
@@ -84,9 +130,7 @@ pub fn hide_window(app_handle: &AppHandle, label: &str) -> Result<()> {
 }
 
 fn remember_pre_edit_foreground(clipboard_hwnd: HWND) {
-    let mut guard = PRE_EDIT_FOREGROUND_HWND
-        .lock()
-        .expect("pre edit foreground hwnd poisoned");
+    let mut guard = PRE_EDIT.lock().expect("pre edit foreground poisoned");
     if guard.is_some() {
         return;
     }
@@ -95,34 +139,19 @@ fn remember_pre_edit_foreground(clipboard_hwnd: HWND) {
     if foreground.0 == 0 || foreground == clipboard_hwnd {
         return;
     }
-
-    *guard = Some(foreground.0);
+    *guard = Some(PasteTarget {
+        target: foreground.0,
+        clipboard: clipboard_hwnd.0,
+        element: FocusCapture::remember(foreground.0),
+    });
 }
 
-fn restore_pre_edit_foreground(clipboard_hwnd: HWND) {
-    let previous = PRE_EDIT_FOREGROUND_HWND
+/// 每次编辑的焦点仅允许消费一次。
+pub fn take_pre_edit_target() -> Option<PasteTarget> {
+    PRE_EDIT
         .lock()
-        .expect("pre edit foreground hwnd poisoned")
-        .take();
-    let Some(previous) = previous else {
-        return;
-    };
-
-    let previous_hwnd = HWND(previous);
-    if previous_hwnd == clipboard_hwnd || !unsafe { IsWindow(previous_hwnd).as_bool() } {
-        return;
-    }
-
-    if !unsafe { SetForegroundWindow(previous_hwnd).as_bool() } {
-        log::debug!("restore pre-edit foreground window was rejected by Windows");
-    }
-}
-
-fn clear_pre_edit_foreground() {
-    PRE_EDIT_FOREGROUND_HWND
-        .lock()
-        .expect("pre edit foreground hwnd poisoned")
-        .take();
+        .expect("pre edit foreground poisoned")
+        .take()
 }
 
 pub fn show_taskbar_icon(app_handle: &AppHandle, visible: bool) -> Result<()> {
@@ -131,4 +160,22 @@ pub fn show_taskbar_icon(app_handle: &AppHandle, visible: bool) -> Result<()> {
         .set_skip_taskbar(!visible)
         .map_err(|e| anyhow::anyhow!(e))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focus_restore_only_accepts_original_or_clipboard_window() {
+        let target = PasteTarget {
+            target: 10,
+            clipboard: 11,
+            element: None,
+        };
+        assert!(target.may_restore(10));
+        assert!(target.may_restore(11));
+        assert!(!target.may_restore(12));
+        assert!(!target.may_restore(0));
+    }
 }
