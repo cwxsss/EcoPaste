@@ -274,3 +274,27 @@ func TestDesktopSettingsAboutActions(t *testing.T) {
 		t.Fatalf("opened links = %v, want %q and %q", links, sourceURL, issuesURL)
 	}
 }
+
+func TestDesktopWebDAVConnectionSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), settings.FileName)
+	store, err := settings.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui := &desktopSettings{store: store}
+	for key, value := range map[string]any{
+		"enabled": true, "endpoint": "https://example.test/dav/", "username": "test", "password": "fixture", "remoteDir": "/work/", "syncIntervalMins": "15",
+	} {
+		if err := ui.Apply("webdav."+key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopened, err := settings.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := (&desktopSettings{store: reopened}).Load().WebDAV
+	if !got.Enabled || got.Endpoint != "https://example.test/dav/" || got.Username != "test" || got.Password != "fixture" || got.RemoteDir != "/work/" || got.SyncIntervalMins != 15 {
+		t.Fatal("incomplete WebDAV configuration after reopening settings")
+	}
+}

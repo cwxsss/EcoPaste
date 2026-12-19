@@ -281,6 +281,7 @@
 | N-10 | Windows 菜单窗 | `menu/context_window.rs`、`pages/ContextMenu` | 保留参考 | 避免菜单抢焦点 |
 | N-11 | Windows 构建/发布 | `.github/workflows/*` Windows job | 保留参考 | 平台适配阶段重写 |
 | N-12 | Linux 支持 | 当前无实现 | 不新增 | 未来单独立项 |
+| N-13 | Windows WebDAV 连接与同步 | `internal/desktopui`、`internal/webdav` | 已通过设置页与模拟服务回归 | 真实连接及备份验证见 [Windows 适配记录](25-cross-platform-adaptation.md)，鸿蒙双向互通另做真机验收 |
 
 ## 11. 性能与资源生命周期复核（2026-11-21）
 

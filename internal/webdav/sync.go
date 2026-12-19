@@ -98,6 +98,20 @@ func (d *SyncDeps) executeSync(ctx context.Context, snapshot settings.Settings) 
 		}
 	}
 
+	// Read and validate the existing manifest before uploading any settings,
+	// batches, or images. A transport error or malformed manifest must leave the
+	// remote history untouched. Client.Get returns nil for an explicit 404, which
+	// is the only case treated as a first-time sync.
+	manifestPath := remoteDir + "/" + ManifestFileName
+	existingManifest, err := client.Get(ctx, manifestPath)
+	if err != nil {
+		return presentation.WebDAVSyncResult{}, err
+	}
+	manifest, err := parseExistingManifest(existingManifest)
+	if err != nil {
+		return presentation.WebDAVSyncResult{}, err
+	}
+
 	state, err := d.loadState()
 	if err != nil {
 		return presentation.WebDAVSyncResult{}, err
@@ -179,16 +193,7 @@ func (d *SyncDeps) executeSync(ctx context.Context, snapshot settings.Settings) 
 			}
 			uploadedItems = len(filtered)
 
-			manifestPath := remoteDir + "/" + ManifestFileName
-			manifest := Manifest{
-				Version:      1,
-				AppName:      "EcoPaste",
-				AppVersion:   d.AppVersion,
-				LastSyncedAt: nowStr,
-			}
-			if existing, err := client.Get(ctx, manifestPath); err == nil && len(existing) > 0 {
-				_ = json.Unmarshal(existing, &manifest)
-			}
+			manifest.AppVersion = d.AppVersion
 			if !slices.Contains(manifest.Batches, batchFile) {
 				manifest.Batches = append(manifest.Batches, batchFile)
 			}
@@ -214,6 +219,20 @@ func (d *SyncDeps) executeSync(ctx context.Context, snapshot settings.Settings) 
 		BackedUpSettings: backedUpSettings,
 		SyncedAt:         nowStr,
 	}, nil
+}
+
+func parseExistingManifest(data []byte) (Manifest, error) {
+	if data == nil {
+		return Manifest{Version: 1, AppName: "EcoPaste"}, nil
+	}
+	var manifest Manifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return Manifest{}, fmt.Errorf("parse existing WebDAV manifest: %w", err)
+	}
+	if manifest.Version == 0 {
+		return Manifest{}, errors.New("parse existing WebDAV manifest: missing version")
+	}
+	return manifest, nil
 }
 
 // Restore downloads remote manifest batches, images, and non-WebDAV settings.

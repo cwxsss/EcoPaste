@@ -2,6 +2,7 @@ package desktopui
 
 import (
 	"log/slog"
+	"strings"
 
 	"github.com/ayangweb/EcoPaste/internal/i18n"
 	"github.com/ayangweb/EcoPaste/internal/presentation"
@@ -34,8 +35,12 @@ type settingsState struct {
 	backupPasswordValue  *core.Signal[string]
 	backupPasswordAction func(string)
 
-	dataDirBusy *core.Signal[bool]
-	webdavBusy  *core.Signal[bool]
+	dataDirBusy    *core.Signal[bool]
+	webdavBusy     *core.Signal[bool]
+	webdavDraft    *core.Signal[webdavTextDraft]
+	webdavWrites   []webdavEdit
+	webdavAction   func()
+	webdavRevision uint64
 }
 
 const (
@@ -68,6 +73,7 @@ func newSettingsState(cx *core.Scope, model Model) *settingsState {
 		backupPasswordValue: core.NewSignal(cx, ""),
 		dataDirBusy:         core.NewSignal(cx, false),
 		webdavBusy:          core.NewSignal(cx, false),
+		webdavDraft:         core.NewSignal(cx, webdavTextDraft{}),
 		shortcutTarget:      core.NewSignal(cx, ""),
 		shortcutPreview:     core.NewSignal(cx, ""),
 		shortcutRefs: map[string]*core.Ref{
@@ -154,6 +160,14 @@ func (s *settingsState) apply(path string, value any) {
 	s.values.Update(func(v presentation.SettingsValues) presentation.SettingsValues {
 		return applySettingValue(v, path, value)
 	})
+	if strings.HasPrefix(path, "webdav.") {
+		s.webdavRevision++
+		s.webdavWrites = append(s.webdavWrites, webdavEdit{path, value})
+		if len(s.webdavWrites) == 1 {
+			s.saveNextWebDAV()
+		}
+		return
+	}
 	go func() {
 		err := s.model.Apply(path, value)
 		s.post(func() {
@@ -169,6 +183,10 @@ func (s *settingsState) apply(path string, value any) {
 }
 
 func applySettingValue(v presentation.SettingsValues, path string, value any) presentation.SettingsValues {
+	if strings.HasPrefix(path, "webdav.") {
+		applyWebDAVSetting(&v.WebDAV, path, value)
+		return v
+	}
 	switch path {
 	case "general.autoStart":
 		v.AutoStart = value == true
@@ -264,9 +282,16 @@ func (s *settingsState) refresh() {
 	if s.readOnly || s.model == nil || s.post == nil {
 		return
 	}
+	revision := s.webdavRevision
+	saving := len(s.webdavWrites) > 0
 	go func() {
 		values := s.model.Load()
-		s.post(func() { s.values.Set(values) })
+		s.post(func() {
+			if saving || revision != s.webdavRevision {
+				values.WebDAV = s.values.Get().WebDAV
+			}
+			s.values.Set(values)
+		})
 	}()
 }
 
@@ -333,7 +358,12 @@ func SettingsWindow(model Model) func(*core.Scope) core.Node {
 		})
 		body := core.Dynamic(func(cx *core.Scope) core.Node {
 			i18n.Watch(cx)
-			values := state.values.Get()
+			// Data controls subscribe individually so committing a field on blur
+			// does not unmount the next input as it receives keyboard focus.
+			var values presentation.SettingsValues
+			if state.tab.Get() != "data" {
+				values = state.values.Get()
+			}
 			dark := cx.Env().Dark()
 			output := ui.ColorsOf(cx)
 			disabled := func() bool { return state.readOnly }
@@ -353,7 +383,7 @@ func SettingsWindow(model Model) func(*core.Scope) core.Node {
 				children = append(children, interactionSettings(cx, values, output, disabled, apply)...)
 				children = append(children, interactionSoundSettings(cx, state, values, output, disabled, apply)...)
 			case "data":
-				children = append(children, dataSettings(cx, state, values, output, disabled, apply)...)
+				children = append(children, dataSettings(cx, state, output, disabled, apply)...)
 			case "about":
 				children = append(children, aboutSettings(cx, state, model, output, dark, disabled))
 			}
@@ -375,10 +405,11 @@ func SettingsWindow(model Model) func(*core.Scope) core.Node {
 			},
 			Children: []core.Node{
 				settingsTabBar(cx, state.tab, func(id string) {
+					state.commitWebDAVDraft()
 					if id != "about" {
 						state.notices.dismiss(settingsAboutNoticeID)
 					}
-					if id == "clipboard" {
+					if id == "clipboard" || id == "data" {
 						state.refresh()
 					}
 				}),

@@ -15,6 +15,10 @@ import (
 
 const defaultHTTPTimeout = 30 * time.Second
 
+// ErrAuthentication marks an HTTP response that requires corrected WebDAV
+// credentials. Callers use it to pause automatic retries temporarily.
+var ErrAuthentication = errors.New("WebDAV authentication failed")
+
 // Client performs WebDAV requests using Basic authentication.
 type Client struct {
 	httpClient *http.Client
@@ -75,31 +79,15 @@ func (c *Client) TestConnection(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("connect to WebDAV server: %w", err)
 	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
-
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return errors.New("WebDAV authentication failed; check username and password")
-	}
-	if (resp.StatusCode >= 200 && resp.StatusCode < 300) ||
-		resp.StatusCode == http.StatusMultiStatus ||
-		resp.StatusCode == http.StatusNotFound ||
-		resp.StatusCode == http.StatusMethodNotAllowed {
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
 	}
-
-	getReq, err := c.newRequest(ctx, http.MethodGet, c.baseURL.String(), nil)
-	if err != nil {
-		return err
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("%w; check username and password", ErrAuthentication)
 	}
-	getResp, err := c.httpClient.Do(getReq)
-	if err != nil {
-		return fmt.Errorf("connect to WebDAV server: %w", err)
-	}
-	_ = getResp.Body.Close()
-	if getResp.StatusCode == http.StatusUnauthorized || getResp.StatusCode == http.StatusForbidden {
-		return errors.New("WebDAV authentication failed; check username and password")
-	}
-	return nil
+	return fmt.Errorf("WebDAV connection failed: %s", FormatHTTPError(resp.StatusCode, string(body)))
 }
 
 // EnsureDir creates each path component on the remote WebDAV server if missing.
@@ -127,6 +115,9 @@ func (c *Client) EnsureDir(ctx context.Context, dirPath string) error {
 		propResp, err := c.httpClient.Do(propReq)
 		if err == nil {
 			_ = propResp.Body.Close()
+			if propResp.StatusCode == http.StatusUnauthorized || propResp.StatusCode == http.StatusForbidden {
+				return fmt.Errorf("%w; check username and password", ErrAuthentication)
+			}
 			if (propResp.StatusCode >= 200 && propResp.StatusCode < 300) || propResp.StatusCode == http.StatusMultiStatus {
 				continue
 			}
@@ -145,6 +136,9 @@ func (c *Client) EnsureDir(ctx context.Context, dirPath string) error {
 			mkResp.StatusCode == http.StatusCreated ||
 			mkResp.StatusCode == http.StatusMethodNotAllowed {
 			continue
+		}
+		if mkResp.StatusCode == http.StatusUnauthorized || mkResp.StatusCode == http.StatusForbidden {
+			return fmt.Errorf("%w; check username and password", ErrAuthentication)
 		}
 		return fmt.Errorf("create WebDAV directory %s: %s", current, FormatHTTPError(mkResp.StatusCode, string(body)))
 	}
@@ -173,6 +167,9 @@ func (c *Client) Put(ctx context.Context, relativePath string, data []byte, cont
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
 	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("WebDAV upload failed: %w; check username and password", ErrAuthentication)
+	}
 	return fmt.Errorf("WebDAV upload failed: %s", FormatHTTPError(resp.StatusCode, string(body)))
 }
 
@@ -199,6 +196,9 @@ func (c *Client) Get(ctx context.Context, relativePath string) ([]byte, error) {
 		return nil, fmt.Errorf("read WebDAV response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("WebDAV download failed: %w; check username and password", ErrAuthentication)
+		}
 		return nil, fmt.Errorf("WebDAV download failed: %s", FormatHTTPError(resp.StatusCode, string(data)))
 	}
 	return data, nil

@@ -249,7 +249,7 @@ func interactionSoundSettings(cx *core.Scope, state *settingsState, values prese
 	}
 }
 
-func dataSettings(cx *core.Scope, state *settingsState, values presentation.SettingsValues, output ui.Colors, disabled func() bool, apply applyFunc) []core.Node {
+func dataSettings(cx *core.Scope, state *settingsState, output ui.Colors, disabled func() bool, apply applyFunc) []core.Node {
 	busy := func() bool {
 		return disabled() || state.backupBusy.Get() || state.dataDirBusy.Get()
 	}
@@ -270,7 +270,7 @@ func dataSettings(cx *core.Scope, state *settingsState, values presentation.Sett
 			id:  "settings-info-sensitive",
 		},
 			selectRow(i18n.T(i18n.SettingsSecretHandling), "", "sensitive.handling",
-				func() string { return values.SecretHandling },
+				func() string { return state.values.Get().SecretHandling },
 				[]ui.Option[string]{
 					{Value: "mask", LabelFunc: func() string { return i18n.T(i18n.SettingsSecretMask) }},
 					{Value: "skip", LabelFunc: func() string { return i18n.T(i18n.SettingsSecretSkip) }},
@@ -281,7 +281,7 @@ func dataSettings(cx *core.Scope, state *settingsState, values presentation.Sett
 			key: i18n.SettingsDeletionIntro,
 			id:  "settings-info-deletion",
 		},
-			boolRow(i18n.T(i18n.SettingsDeleteConfirm), "", "content.confirmDelete", func() bool { return values.ConfirmDelete }, disabled, apply),
+			boolRow(i18n.T(i18n.SettingsDeleteConfirm), "", "content.confirmDelete", func() bool { return state.values.Get().ConfirmDelete }, disabled, apply),
 		),
 		ui.FormSection{
 			Title: i18n.T(i18n.SettingsStorage),

@@ -3,6 +3,7 @@ package webdav
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ type LiveSync struct {
 	pushMu      sync.Mutex
 	pushPending *CopyEvent
 	pushCh      chan struct{}
+	auth        authenticationBackoff
 }
 
 // NewLiveSync constructs a live clipboard bridge.
@@ -135,6 +137,9 @@ func (l *LiveSync) pushOne(ctx context.Context, event CopyEvent) error {
 	}
 
 	cfg := l.Store.Snapshot().WebDAV
+	if !cfg.SyncText || !l.auth.allowed(cfg) {
+		return nil
+	}
 	client, err := NewClient(cfg.Endpoint, cfg.Username, cfg.Password)
 	if err != nil {
 		return err
@@ -169,6 +174,10 @@ func (l *LiveSync) pushOne(ctx context.Context, event CopyEvent) error {
 		}
 		newer, err := remotePayloadIsNewer(ctx, client, remotePath, payload.Timestamp)
 		if err != nil {
+			if errors.Is(err, ErrAuthentication) {
+				l.auth.pause(cfg)
+				return err
+			}
 			lastErr = err
 			continue
 		}
@@ -176,6 +185,10 @@ func (l *LiveSync) pushOne(ctx context.Context, event CopyEvent) error {
 			return nil
 		}
 		if err := client.Put(ctx, remotePath, data, "application/json"); err != nil {
+			if errors.Is(err, ErrAuthentication) {
+				l.auth.pause(cfg)
+				return err
+			}
 			lastErr = err
 			continue
 		}
@@ -220,6 +233,9 @@ func (l *LiveSync) PullOnce(ctx context.Context) error {
 		return nil
 	}
 	cfg := l.Store.Snapshot().WebDAV
+	if !cfg.SyncText || !l.auth.allowed(cfg) {
+		return nil
+	}
 	client, err := NewClient(cfg.Endpoint, cfg.Username, cfg.Password)
 	if err != nil {
 		return err
@@ -227,6 +243,9 @@ func (l *LiveSync) PullOnce(ctx context.Context) error {
 	remotePath := NormalizeDir(cfg.RemoteDir) + "/" + LiveTextFileName
 	data, err := client.Get(ctx, remotePath)
 	if err != nil || len(data) == 0 {
+		if errors.Is(err, ErrAuthentication) {
+			l.auth.pause(cfg)
+		}
 		return err
 	}
 	var payload LivePayload
