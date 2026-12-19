@@ -11,7 +11,7 @@ allow_unreleased=false
 
 usage() {
   cat <<'EOF'
-Usage: scripts/release-notes.sh --tag v<version> [options]
+Usage: scripts/release-notes.sh --tag v<version>|windows-v<version> [options]
 
 Options:
   --mode github|appcast   github: bilingual changelogs plus download tables;
@@ -64,9 +64,13 @@ done
   exit 1
 }
 
-version="${tag#v}"
-[[ "$version" =~ ^[0-9] ]] || fail "tag must start with v followed by a version: $tag"
-tag="v${version}"
+if [[ "$tag" == windows-v* ]]; then
+  version="${tag#windows-v}"
+else
+  version="${tag#v}"
+  tag="v${version}"
+fi
+[[ "$version" =~ ^[0-9] ]] || fail "invalid release tag: $tag"
 
 case "$mode" in
   github | appcast) ;;
@@ -156,6 +160,14 @@ download_table() {
   printf '%s\n\n' "$title"
   printf '| %s | %s |\n' "$header_os" "$header_download"
   printf '| --- | --- |\n'
+
+  if [[ "$tag" == windows-v* ]]; then
+    base="${slug}-${version}-windows-x64-setup.exe"
+    [[ -s "$assets_dir/$base" ]] || fail "missing Windows x64 installer: $base"
+    badge="https://img.shields.io/badge/EXE-x64-0078D4"
+    printf '| Windows | [![EXE x64](%s)](https://github.com/%s/releases/download/%s/%s) |\n' "$badge" "$repo" "$tag" "$base"
+    return
+  fi
 
   local badges=""
   for asset in "$assets_dir"/*.dmg; do

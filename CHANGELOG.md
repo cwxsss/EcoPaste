@@ -1,6 +1,6 @@
 # Changelog
 
-## [2.0.1](https://github.com/ayangweb/EcoPaste/releases/tag/v2.0.1) (Unreleased)
+## [2.0.1](https://github.com/cwxsss/EcoPaste/releases/tag/windows-v2.0.1) (2026-12-19)
 
 ### ✨ Features
 
@@ -8,6 +8,7 @@
 
 ### 🐛 Bug Fixes
 
+* Save WebDAV connection settings before testing or syncing, report failed connections correctly, and protect existing backups if the remote index cannot be read. ([e6757258](https://github.com/cwxsss/EcoPaste/commit/e675725863bc863b3812f83c013665c37c21f920))
 * fix(clipboard): preserve whitespace-only clipboard content ([e13f4629](https://github.com/ayangweb/EcoPaste/commit/e13f4629183427b7d7dd87e764300035913d1a94))
 
 ## [2.0.0](https://github.com/ayangweb/EcoPaste/releases/tag/v2.0.0) (2026-12-15)
