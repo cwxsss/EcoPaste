@@ -5,7 +5,6 @@ package desktopapp
 import (
 	"log/slog"
 	"sync"
-	"time"
 
 	"github.com/ayangweb/EcoPaste/internal/desktopui"
 	nativewindows "github.com/ayangweb/EcoPaste/internal/native/windows"
@@ -14,9 +13,9 @@ import (
 )
 
 // fillClipboardPanel opens the main card window and its capsule child as
-// non-activating NSGo panels so showing them keeps the foreground app and its
-// caret untouched. The capsule is bound to the main window natively (owned
-// popup), since PanelOptions has no parent option.
+// focusable NSGo panels so Ctrl, Space, and other shortcuts only take effect
+// while the clipboard window owns foreground focus. The capsule is bound to the
+// main window natively (owned popup), since PanelOptions has no parent option.
 func fillClipboardPanel(app *core.Scope, model desktopui.Model, handles *panelHandles) {
 	mainView, capsuleView, blankListDrag := desktopui.ClipboardPanelWindows(model)
 	binder := &panelWindowBinding{blankDrag: blankListDrag}
@@ -26,7 +25,7 @@ func fillClipboardPanel(app *core.Scope, model desktopui.Model, handles *panelHa
 			Height:      height,
 			Transparent: true,
 			NoAnimation: true,
-			NoActivate:  true,
+			NoActivate:  false,
 		}
 	}
 	handles.main = desktop.OpenPanel(app, options(core.Points(desktopui.PanelMainWidth), core.Points(desktopui.PanelMainHeight)), func(cx *core.Scope) core.Node {
@@ -95,17 +94,16 @@ func (b *panelWindowBinding) attach(hwnd uintptr, capsule bool) {
 	}
 }
 
-// windowsPanelFocusHost bridges the shared panel reveal/hide flow to the
-// Win32 non-activating focus controller. The OS foreground app is recorded
-// before showing and restored only when IME/dead-key entry had to activate the
-// panel for real.
+// windowsPanelFocusHost records the previously focused application window and
+// child edit control before showing the focusable clipboard panel, then
+// restores focus when hiding or pasting. ControlHeld is gated on foreground
+// ownership so Ctrl hints and shortcuts never react globally.
 type windowsPanelFocusHost struct {
-	mu             sync.Mutex
-	target         uintptr
-	active         *nativewindows.PanelFocus
-	stopping       *nativewindows.PanelFocus
-	fallback       bool
-	fallbackTarget uintptr
+	mu          sync.Mutex
+	target      uintptr
+	targetFocus uintptr
+	mainHWND    uintptr
+	capsuleHWND uintptr
 }
 
 func newWindowsPanelFocusHost() *windowsPanelFocusHost {
@@ -123,102 +121,80 @@ func panelNativeHandle(panel *desktop.Window) uintptr {
 	return uintptr(handle.Handle)
 }
 
+func (h *windowsPanelFocusHost) setHandles(handles *panelHandles) {
+	if handles == nil {
+		return
+	}
+	h.mu.Lock()
+	if hwnd := panelNativeHandle(handles.main); hwnd != 0 {
+		h.mainHWND = hwnd
+	}
+	if hwnd := panelNativeHandle(handles.capsule); hwnd != 0 {
+		h.capsuleHWND = hwnd
+	}
+	h.mu.Unlock()
+}
+
+func (h *windowsPanelFocusHost) controlHeld() bool {
+	h.mu.Lock()
+	mainHWND, capsuleHWND := h.mainHWND, h.capsuleHWND
+	h.mu.Unlock()
+	return nativewindows.ControlHeldForWindows(mainHWND, capsuleHWND)
+}
+
 func (h *windowsPanelFocusHost) beforeReveal(panel *desktop.Window) {
 	hwnd := panelNativeHandle(panel)
+	h.mu.Lock()
+	if hwnd != 0 {
+		h.mainHWND = hwnd
+	}
+	capsuleHWND := h.capsuleHWND
+	h.mu.Unlock()
+
 	foreground := nativewindows.ForegroundWindow()
-	if foreground == 0 || foreground == hwnd {
+	if foreground == 0 || foreground == hwnd || foreground == capsuleHWND {
 		return
 	}
+	focus := nativewindows.FocusedWindowOf(foreground)
 	h.mu.Lock()
 	h.target = foreground
+	h.targetFocus = focus
 	h.mu.Unlock()
 }
 
-func (h *windowsPanelFocusHost) shown(app *core.Scope, panel *desktop.Window, active *core.Signal[bool]) {
-	h.start(app, panel, active, 20)
-}
-
-func (h *windowsPanelFocusHost) start(app *core.Scope, panel *desktop.Window, active *core.Signal[bool], retries int) {
-	if !panel.Visible() {
-		return
+func (h *windowsPanelFocusHost) shown(_ *core.Scope, panel *desktop.Window, _ *core.Signal[bool]) {
+	if hwnd := panelNativeHandle(panel); hwnd != 0 {
+		h.mu.Lock()
+		h.mainHWND = hwnd
+		h.mu.Unlock()
+		nativewindows.ActivateWindow(hwnd)
 	}
-	hwnd := panelNativeHandle(panel)
-	if hwnd == 0 {
-		if retries > 0 {
-			app.AfterFunc(15*time.Millisecond, func() {
-				app.Post(func() { h.start(app, panel, active, retries-1) })
-			})
-			return
-		}
-		// Without a native handle the non-activating path cannot start; let
-		// the panel take focus normally so it stays usable.
+	if panel != nil {
 		panel.Focus()
-		app.Post(func() { active.Set(true) })
-		return
 	}
-	h.mu.Lock()
-	target := h.target
-	h.mu.Unlock()
-	focus, err := nativewindows.BeginPanelFocus(hwnd, target, nativewindows.PanelFocusCallbacks{
-		OnFocusLost: func() {
-			app.Post(func() { active.Set(false) })
-		},
-		OnEngage: func() {
-			app.Post(func() { active.Set(true) })
-		},
-	})
-	if err != nil {
-		slog.Error("start non-activating panel focus", "module", "desktopapp.panel", "error", err)
-		if nativewindows.ActivateWindow(hwnd) {
-			h.mu.Lock()
-			h.fallback = true
-			h.fallbackTarget = target
-			h.mu.Unlock()
-			panel.Focus()
-			app.Post(func() { active.Set(true) })
-		}
-		return
-	}
-	h.mu.Lock()
-	h.active = focus
-	h.mu.Unlock()
-	app.Post(func() { active.Set(true) })
 }
 
-func (h *windowsPanelFocusHost) reshown(app *core.Scope, panel *desktop.Window, active *core.Signal[bool]) {
-	h.mu.Lock()
-	focus := h.active
-	h.mu.Unlock()
-	if focus != nil && nativewindows.EngagePanelFocus() {
-		return
+func (h *windowsPanelFocusHost) reshown(_ *core.Scope, panel *desktop.Window, _ *core.Signal[bool]) {
+	if hwnd := panelNativeHandle(panel); hwnd != 0 {
+		h.mu.Lock()
+		h.mainHWND = hwnd
+		h.mu.Unlock()
+		nativewindows.ActivateWindow(hwnd)
 	}
-	h.start(app, panel, active, 20)
+	if panel != nil {
+		panel.Focus()
+	}
 }
 
-func (h *windowsPanelFocusHost) beforeHide(_ *desktop.Window) {
+func (h *windowsPanelFocusHost) beforeHide(_ *desktop.Window) {}
+
+func (h *windowsPanelFocusHost) restorePasteTarget() bool {
 	h.mu.Lock()
-	focus := h.active
-	h.active = nil
-	h.stopping = focus
+	target, focus, mainHWND, capsuleHWND := h.target, h.targetFocus, h.mainHWND, h.capsuleHWND
 	h.mu.Unlock()
-	if focus != nil {
-		focus.Stop()
-	}
+	return nativewindows.RestoreTargetFocus(target, focus, mainHWND, capsuleHWND)
 }
 
 func (h *windowsPanelFocusHost) afterHide() {
-	h.mu.Lock()
-	stopping := h.stopping
-	h.stopping = nil
-	fallback := h.fallback
-	fallbackTarget := h.fallbackTarget
-	h.fallback = false
-	h.fallbackTarget = 0
-	h.mu.Unlock()
-	if stopping != nil {
-		stopping.RestoreForeground()
-	}
-	if fallback && fallbackTarget != 0 {
-		nativewindows.ActivateWindow(fallbackTarget)
-	}
+	h.restorePasteTarget()
 }

@@ -6,6 +6,7 @@ type Settings struct {
 	Appearance Appearance `json:"appearance"`
 	Shortcuts  Shortcuts  `json:"shortcuts"`
 	Clipboard  Clipboard  `json:"clipboard"`
+	WebDAV     WebDAV     `json:"webdav"`
 }
 
 type General struct {
@@ -37,6 +38,50 @@ const (
 type Shortcuts struct {
 	OpenClipboard  string `json:"openClipboard"`
 	OpenPreference string `json:"openPreference"`
+	TakeOverWinV   bool   `json:"takeOverWinV"`
+}
+
+// WebDAV configures cloud backup and HarmonyOS bidirectional live text sync.
+type WebDAV struct {
+	Enabled          bool   `json:"enabled"`
+	Endpoint         string `json:"endpoint"`
+	Username         string `json:"username"`
+	Password         string `json:"password"`
+	RemoteDir        string `json:"remoteDir"`
+	SyncIntervalMins uint32 `json:"syncIntervalMins"`
+	Incremental      bool   `json:"incremental"`
+	AutoSyncOnChange bool   `json:"autoSyncOnChange"`
+	BackupClipboard  bool   `json:"backupClipboard"`
+	BackupSettings   bool   `json:"backupSettings"`
+	SyncText         bool   `json:"syncText"`
+	SyncHTML         bool   `json:"syncHtml"`
+	SyncRTF          bool   `json:"syncRtf"`
+	SyncImage        bool   `json:"syncImage"`
+	SyncFiles        bool   `json:"syncFiles"`
+	LastSyncAt       string `json:"lastSyncAt,omitempty"`
+	LastSyncStatus   string `json:"lastSyncStatus,omitempty"`
+	LastSyncError    string `json:"lastSyncError,omitempty"`
+}
+
+// AllowsItem reports whether a clipboard record of kind/subKind should sync.
+func (w WebDAV) AllowsItem(kind, subKind string) bool {
+	switch kind {
+	case "files":
+		return w.SyncFiles
+	case "image":
+		return w.SyncImage
+	case "text":
+		switch subKind {
+		case "html":
+			return w.SyncHTML
+		case "rtf":
+			return w.SyncRTF
+		default:
+			return w.SyncText
+		}
+	default:
+		return false
+	}
 }
 
 type Clipboard struct {
@@ -207,6 +252,19 @@ func Default() Settings {
 			Sensitive: Sensitive{Handling: SecretHandlingMask},
 			History:   History{Retention: Retention{Unit: RetentionForever}},
 			Window:    Window{Position: PositionFollowCursor},
+		},
+		WebDAV: WebDAV{
+			RemoteDir:        "/EcoPaste/",
+			SyncIntervalMins: 30,
+			Incremental:      true,
+			AutoSyncOnChange: true,
+			BackupClipboard:  true,
+			BackupSettings:   true,
+			SyncText:         true,
+			SyncHTML:         true,
+			SyncRTF:          true,
+			SyncImage:        true,
+			SyncFiles:        true,
 		},
 	}
 }

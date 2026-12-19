@@ -99,10 +99,8 @@ func BindPanelWindows(owner, capsule uintptr, blankDrag func(x, y float64) bool)
 		return nil
 	}
 
-	for _, hwnd := range []uintptr{owner, capsule} {
-		exStyle, _, _ := panelGetWindowLongPtrW.Call(hwnd, panelGwlExStyle)
-		_, _, _ = panelSetWindowLongPtrW.Call(hwnd, panelGwlExStyle, exStyle|panelWsExNoActivate)
-	}
+	// Keep the panels focusable so keyboard shortcuts (Ctrl, Space, navigation)
+	// only activate while the clipboard window owns OS foreground focus.
 	// NSGo panels have no parent option; make the capsule an owned popup so it
 	// stays above the main panel and hides with it.
 	_, _, _ = panelSetWindowLongPtrW.Call(capsule, panelGwlHwndParent, owner)
@@ -146,9 +144,6 @@ func panelSubclassProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	if sub == nil {
 		ret, _, _ := panelDefWindowProcW.Call(hwnd, msg, wParam, lParam)
 		return ret
-	}
-	if msg == panelWmMouseActivate {
-		return panelMaNoActivate
 	}
 	if msg == panelWmCaptureChanged {
 		sub.binding.dragging = false
@@ -231,10 +226,8 @@ func (b *panelWindowBinding) handleDragMessage(hwnd, msg, wParam uintptr) bool {
 		}
 		b.dragging = false
 		panelReleaseCapture.Call()
-		if !EngagePanelFocus() {
-			if fg, _, _ := panelGetForegroundWindow.Call(); fg != b.owner {
-				panelSetForegroundWindow.Call(b.owner)
-			}
+		if fg, _, _ := panelGetForegroundWindow.Call(); fg != b.owner {
+			panelSetForegroundWindow.Call(b.owner)
 		}
 		return true
 	}

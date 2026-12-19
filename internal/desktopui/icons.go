@@ -57,6 +57,8 @@ func filterSpecs() []filterSpec {
 
 func kindSymbol(kind, subKind string) func() *kubai.Symbol {
 	switch subKind {
+	case "html":
+		return kubai.Code
 	case "url":
 		return kubai.Link
 	case "email":

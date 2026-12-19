@@ -44,6 +44,47 @@ func focusedWindowOf(root uintptr) uintptr {
 	return info.hwndFocus
 }
 
+// FocusedWindowOf returns the control owning keyboard focus inside root's
+// thread so paste can restore focus back to the exact input field.
+func FocusedWindowOf(root uintptr) uintptr {
+	return focusedWindowOf(root)
+}
+
+// RestoreTargetFocus restores foreground activation to target (when the OS
+// foreground still belongs to one of the panel handles or is empty) and
+// optionally restores keyboard focus to the remembered child control.
+func RestoreTargetFocus(target, focus uintptr, panelHandles ...uintptr) bool {
+	if target == 0 {
+		return false
+	}
+	if ok, _, _ := isWindowPanel.Call(target); ok == 0 {
+		return false
+	}
+	fg := ForegroundWindow()
+	allowed := fg == 0 || fg == target
+	if !allowed {
+		for _, hwnd := range panelHandles {
+			if hwnd != 0 && fg == hwnd {
+				allowed = true
+				break
+			}
+		}
+	}
+	if !allowed {
+		return false
+	}
+	if fg != target {
+		bringWindowForeground(target, false)
+		if ForegroundWindow() != target {
+			return false
+		}
+	}
+	if focus != 0 {
+		restoreWindowFocus(target, focus)
+	}
+	return true
+}
+
 func (p *PanelFocus) captureTargetFocus() {
 	target := p.target.Load()
 	if target == 0 || target == p.hwnd {

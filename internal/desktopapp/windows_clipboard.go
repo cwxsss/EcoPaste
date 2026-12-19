@@ -77,9 +77,10 @@ type windowsClipboardRuntime struct {
 	sounds  atomic.Pointer[windowsSounds]
 	dataMu  sync.Mutex
 
-	appIcons  *storage.AppIconStore
-	fileIcons *storage.FileIconStore
-	cacheNow  func() time.Time
+	appIcons   *storage.AppIconStore
+	fileIcons  *storage.FileIconStore
+	cacheNow   func() time.Time
+	onCaptured func(itemID string, kind database.Kind, timestamp int64)
 
 	cancel           context.CancelFunc
 	done             <-chan struct{}
@@ -209,7 +210,7 @@ func (r *windowsClipboardRuntime) triggerSound(event sound.Event) {
 
 func (r *windowsClipboardRuntime) capture(ctx context.Context, payload clipboard.Payload, source clipboard.SourceApp) {
 	r.dataMu.Lock()
-	_, captured, deduplicated, err := r.service.CaptureDetailed(ctx, payload, source)
+	id, captured, deduplicated, err := r.service.CaptureDetailed(ctx, payload, source)
 	r.dataMu.Unlock()
 	if err != nil {
 		slog.Error("capture clipboard item", "module", "desktopapp.clipboard", "error", err)
@@ -219,6 +220,15 @@ func (r *windowsClipboardRuntime) capture(ctx context.Context, payload clipboard
 		return
 	}
 	r.triggerSound(sound.Copy)
+	if r.onCaptured != nil {
+		entryKind := database.KindText
+		if len(payload.Files) > 0 {
+			entryKind = database.KindFiles
+		} else if len(payload.PNG) > 0 {
+			entryKind = database.KindImage
+		}
+		r.onCaptured(id, entryKind, time.Now().UnixMilli())
+	}
 	// Favorites and explicit sorts refresh on deduplication; newest-first
 	// lists do not move when an existing row is reused.
 	sortOrder := r.store.Snapshot().Clipboard.Content.Sort
@@ -227,11 +237,64 @@ func (r *windowsClipboardRuntime) capture(ctx context.Context, payload clipboard
 	}
 }
 
+// applyRemoteText writes HarmonyOS live-synced text to the OS clipboard via
+// the self-write guard and upserts it into history without firing onCaptured.
+func (r *windowsClipboardRuntime) applyRemoteText(ctx context.Context, text string) error {
+	if r == nil || r.service == nil || r.service.Writer == nil {
+		return nil
+	}
+	write := func() (int, bool, error) {
+		return r.service.Writer.Write(clipboard.WritePayload{Text: text})
+	}
+	if r.service.Guard != nil {
+		if err := r.service.Guard.Write(write); err != nil {
+			return err
+		}
+	} else if _, _, err := write(); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	note := "来自 HarmonyOS 鸿蒙手机"
+	summary := text
+	if runes := []rune(text); len(runes) > clipboard.SummaryMaxChars {
+		summary = string(runes[:clipboard.SummaryMaxChars])
+	}
+	searchText := text
+	size := int64(len(text))
+	item := &database.Item{
+		ID:          database.NewID(),
+		Kind:        database.KindText,
+		Content:     text,
+		ContentHash: database.Hash(database.KindText, text),
+		SearchText:  &searchText,
+		Summary:     &summary,
+		Size:        &size,
+		UseCount:    1,
+		Note:        &note,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	r.dataMu.Lock()
+	_, _, err := r.service.DB.Upsert(ctx, item)
+	r.dataMu.Unlock()
+	if err != nil {
+		return err
+	}
+	r.signal()
+	return nil
+}
+
 // hideAndPaste hides the panel so Windows returns focus to the previous
 // application, then injects Ctrl+V after the focus transition settles. A
 // failed injection restores the panel so the UI can show the reason instead of
 // leaving the user without feedback.
 func hideAndPaste(ctx context.Context, app *core.Scope, hide func(), restore func(), pasted func()) error {
+	return hideAndPasteWithTarget(ctx, app, hide, nil, restore, pasted)
+}
+
+// hideAndPasteWithTarget hides the panel, restores the previously focused
+// window/control when available, and injects Ctrl+V after the transition.
+func hideAndPasteWithTarget(ctx context.Context, app *core.Scope, hide func(), restoreTarget func() bool, restore func(), pasted func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -239,6 +302,9 @@ func hideAndPaste(ctx context.Context, app *core.Scope, hide func(), restore fun
 	app.Post(func() {
 		if hide != nil {
 			hide()
+		}
+		if restoreTarget != nil {
+			restoreTarget()
 		}
 		close(hidden)
 	})

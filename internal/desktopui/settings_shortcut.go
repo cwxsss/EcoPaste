@@ -27,11 +27,19 @@ func shortcutSettings(cx *core.Scope, state *settingsState, values presentation.
 	clipboardHelp.id = "settings-info-shortcut-clipboard"
 	preferenceHelp := rule
 	preferenceHelp.id = "settings-info-shortcut-preference"
+	winVHelp := settingsHelp{key: i18n.SettingsTakeOverWinVHelp, id: "settings-info-shortcut-winv"}
 	return settingsSection(cx, output, i18n.T(i18n.SettingsShortcutsGroup), nil,
 		settingsInfoRow(cx, output, i18n.T(i18n.SettingsOpenClipboard), clipboardHelp,
 			shortcutRecorder(cx, state, shortcutOpenClipboardPath, "clipboard", values.OpenClipboardShortcut, output, dark, disabled)),
 		settingsInfoRow(cx, output, i18n.T(i18n.SettingsOpenPreference), preferenceHelp,
 			shortcutRecorder(cx, state, shortcutOpenPreferencePath, "preference", values.OpenPreferenceShortcut, output, dark, disabled)),
+		settingsInfoRow(cx, output, i18n.T(i18n.SettingsTakeOverWinV), winVHelp,
+			ui.Switch{
+				Checked:  func() bool { return state.values.Get().TakeOverWinV },
+				Disabled: disabled,
+				TestID:   "settings-shortcuts-winv",
+				OnChange: func(on bool) { state.apply("shortcuts.takeOverWinV", on) },
+			}),
 	)
 }
 

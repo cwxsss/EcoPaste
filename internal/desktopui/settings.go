@@ -35,6 +35,7 @@ type settingsState struct {
 	backupPasswordAction func(string)
 
 	dataDirBusy *core.Signal[bool]
+	webdavBusy  *core.Signal[bool]
 }
 
 const (
@@ -43,6 +44,7 @@ const (
 	settingsAboutNoticeID   = "settings-notice-about"
 	settingsBackupNoticeID  = "settings-notice-backup"
 	settingsDataDirNoticeID = "settings-notice-data-dir"
+	settingsWebDAVNoticeID  = "settings-notice-webdav"
 )
 
 func newSettingsState(cx *core.Scope, model Model) *settingsState {
@@ -65,6 +67,7 @@ func newSettingsState(cx *core.Scope, model Model) *settingsState {
 		backupPasswordOpen:  core.NewSignal(cx, false),
 		backupPasswordValue: core.NewSignal(cx, ""),
 		dataDirBusy:         core.NewSignal(cx, false),
+		webdavBusy:          core.NewSignal(cx, false),
 		shortcutTarget:      core.NewSignal(cx, ""),
 		shortcutPreview:     core.NewSignal(cx, ""),
 		shortcutRefs: map[string]*core.Ref{

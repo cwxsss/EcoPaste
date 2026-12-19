@@ -20,6 +20,8 @@ import (
 	"github.com/ayangweb/EcoPaste/internal/sound"
 	"github.com/ayangweb/EcoPaste/internal/sourceapp"
 	"github.com/ayangweb/EcoPaste/internal/storage"
+	"github.com/ayangweb/EcoPaste/internal/webdav"
+	"github.com/google/uuid"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 )
@@ -87,6 +89,36 @@ func newPlatformRunner() (*runner, error) {
 		windowsClipboardSource{icons: iconCache}, windowsClipboardWriter{}, 0, historyCleanupInterval,
 		fileIconCache, appIcons, fileIcons,
 	)
+	webdavCtx, stopWebDAV := context.WithCancel(context.Background())
+	webdavDeps := &webdav.SyncDeps{
+		Store: store,
+		DB:    func() *database.DB { return db },
+		Images: func() *storage.ImageStore {
+			return images
+		},
+		ConfigDir: func() string {
+			if current := pathBox.Load(); current != nil {
+				return current.Config
+			}
+			return paths.Config
+		},
+		AppVersion: core.App().Version,
+		OnRestored: runtime.signal,
+	}
+	webdavScheduler := webdav.NewScheduler(webdavDeps)
+	webdavLive := webdav.NewLiveSync(store, func() *database.DB { return db }, runtime.applyRemoteText)
+	runtime.onCaptured = func(itemID string, kind database.Kind, timestamp int64) {
+		webdavScheduler.NotifyChange()
+		if kind == database.KindText {
+			webdavLive.NotifyCopy(webdav.CopyEvent{
+				ItemID:    itemID,
+				EventID:   uuid.NewString(),
+				Timestamp: timestamp,
+			})
+		}
+	}
+	webdavScheduler.Start(webdavCtx)
+	webdavLive.Start(webdavCtx)
 	history := &windowsHistory{
 		db: db, store: store, images: images, appIcons: appIcons, fileIcons: fileIconCache, runtime: runtime,
 		changed: runtime.changed, policy: policy, excluded: sourceApps.Excluded,
@@ -97,7 +129,8 @@ func newPlatformRunner() (*runner, error) {
 	}
 	slog.Info("application storage ready", "module", "desktopapp.startup")
 	config := &desktopSettings{
-		store: store,
+		store:  store,
+		webdav: webdavDeps,
 		dataDir: func() string {
 			if current := pathBox.Load(); current != nil {
 				return current.Root
@@ -128,11 +161,10 @@ func newPlatformRunner() (*runner, error) {
 	snapshot := store.Snapshot()
 	current := &runner{
 		model: desktopui.Model{
-			History:      history,
-			Settings:     config,
-			Version:      core.App().Version,
-			AppIcon:      appIconPNG,
-			ModifierHeld: windows.ControlHeld,
+			History:  history,
+			Settings: config,
+			Version:  core.App().Version,
+			AppIcon:  appIconPNG,
 		},
 		theme:           string(snapshot.Appearance.Theme),
 		language:        string(snapshot.Appearance.Language),
@@ -142,6 +174,8 @@ func newPlatformRunner() (*runner, error) {
 			return string(store.Snapshot().Clipboard.Window.Position)
 		}),
 		closeFunc: func() error {
+			stopWebDAV()
+			windows.SetWinVHook(false, nil)
 			runtime.stop()
 			err := db.Close()
 			if logger != nil {
@@ -153,7 +187,8 @@ func newPlatformRunner() (*runner, error) {
 		},
 	}
 	focusHost := newWindowsPanelFocusHost()
-	current.panelNoActivate = true
+	current.model.ModifierHeld = focusHost.controlHeld
+	current.panelNoActivate = false
 	current.beforePanelReveal = focusHost.beforeReveal
 	current.onPanelShown = focusHost.shown
 	current.onPanelReshown = focusHost.reshown
@@ -220,6 +255,20 @@ func newPlatformRunner() (*runner, error) {
 		}
 		config.onShortcuts = desktopShell.applyShortcuts
 		config.onShortcutRecording = desktopShell.setShortcutsSuspended
+		toggleWinV := func() {
+			if desktopShell.wakeBlocked != nil && desktopShell.wakeBlocked() {
+				return
+			}
+			togglePanel()
+		}
+		config.onWinV = func(enabled bool) {
+			windows.SetWinVHook(enabled, toggleWinV)
+		}
+		desktopShell.onWinV = config.onWinV
+		desktopShell.onWinVSuspend = windows.SuspendWinVHook
+		if snapshot.Shortcuts.TakeOverWinV {
+			windows.SetWinVHook(true, toggleWinV)
+		}
 		desktopShell.applyApplicationMenu(string(i18n.Current()))
 		desktopShell.applyDockMenu(string(i18n.Current()))
 		backup := &windowsBackup{
@@ -251,11 +300,11 @@ func newPlatformRunner() (*runner, error) {
 			})
 		}
 		history.onPaste = func(ctx context.Context) error {
-			return hideAndPaste(ctx, app, func() {
+			return hideAndPasteWithTarget(ctx, app, func() {
 				if current.hidePanel != nil {
 					current.hidePanel()
 				}
-			}, current.showPanel, func() {
+			}, focusHost.restorePasteTarget, current.showPanel, func() {
 				runtime.triggerSound(sound.Paste)
 			})
 		}

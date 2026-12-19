@@ -35,6 +35,51 @@ type SettingsValues struct {
 	Apps                   []SettingsApp
 	OpenClipboardShortcut  string
 	OpenPreferenceShortcut string
+	TakeOverWinV           bool
+	WebDAV                 WebDAVSettings
+}
+
+// WebDAVSettings mirrors the WebDAV cloud backup and live-sync configuration.
+type WebDAVSettings struct {
+	Enabled          bool
+	Endpoint         string
+	Username         string
+	Password         string
+	RemoteDir        string
+	SyncIntervalMins uint32
+	Incremental      bool
+	AutoSyncOnChange bool
+	BackupClipboard  bool
+	BackupSettings   bool
+	SyncText         bool
+	SyncHTML         bool
+	SyncRTF          bool
+	SyncImage        bool
+	SyncFiles        bool
+	LastSyncAt       string
+	LastSyncStatus   string
+	LastSyncError    string
+}
+
+// WebDAVTestResult reports the outcome of testing a WebDAV connection.
+type WebDAVTestResult struct {
+	Success bool
+	Message string
+}
+
+// WebDAVSyncResult reports the outcome of running a WebDAV backup/sync.
+type WebDAVSyncResult struct {
+	UploadedItems    int
+	UploadedImages   int
+	BackedUpSettings bool
+	SyncedAt         string
+}
+
+// WebDAVRestoreResult reports the outcome of restoring data from WebDAV.
+type WebDAVRestoreResult struct {
+	RestoredItems    int
+	RestoredImages   int
+	RestoredSettings bool
 }
 
 // SoundSettings keeps an imported choice available while a preset is selected.

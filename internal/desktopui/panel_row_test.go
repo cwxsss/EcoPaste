@@ -126,6 +126,24 @@ func TestPanelRowImageFitsDensityHeight(t *testing.T) {
 	}
 }
 
+func TestPanelRowHTMLAndEmailUseTypeIconOverSourceIcon(t *testing.T) {
+	iconPath := writePanelImage(t)
+	history := &fakeHistory{items: []presentation.HistoryItem{
+		{ID: "html-1", Kind: "text", SubKind: "html", Title: "<div>hi</div>", SourceAppIcon: iconPath, CreatedAt: time.Now()},
+		{ID: "mail-1", Kind: "text", SubKind: "email", Title: "a@example.com", SourceAppIcon: iconPath, CreatedAt: time.Now()},
+		{ID: "plain-1", Kind: "text", Title: "hello", SourceAppIcon: iconPath, CreatedAt: time.Now()},
+	}}
+	app := startPanelWithDisplay(t, history, presentation.PanelDisplay{
+		TextMaxLines: 3, ImageMaxHeight: 64, FileMaxCount: 3, ShowOriginal: true,
+	})
+	app.WaitFor("id:history-type-icon-html-1", 2*time.Second)
+	app.WaitFor("id:history-type-icon-mail-1", 2*time.Second)
+	if app.Exists("id:history-source-icon-html-1") || app.Exists("id:history-source-icon-mail-1") {
+		t.Fatal("HTML and email rows should display type icons instead of source app icons")
+	}
+	app.WaitFor("id:history-source-icon-plain-1", 2*time.Second)
+}
+
 func writePanelImage(t *testing.T) string {
 	t.Helper()
 	return writePanelFileIcon(t)

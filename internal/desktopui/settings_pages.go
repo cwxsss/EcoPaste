@@ -294,5 +294,6 @@ func dataSettings(cx *core.Scope, state *settingsState, values presentation.Sett
 			},
 		},
 		backupSettingsSection(cx, state, output, disabled),
+		webdavSettingsSection(cx, state, output, disabled, apply),
 	}
 }

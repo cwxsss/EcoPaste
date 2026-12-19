@@ -40,6 +40,22 @@ var settingPaths = map[string][]string{
 	"sensitive.handling":          {"clipboard", "sensitive", "handling"},
 	"shortcuts.openClipboard":     {"shortcuts", "openClipboard"},
 	"shortcuts.openPreference":    {"shortcuts", "openPreference"},
+	"shortcuts.takeOverWinV":      {"shortcuts", "takeOverWinV"},
+	"webdav.enabled":              {"webdav", "enabled"},
+	"webdav.endpoint":             {"webdav", "endpoint"},
+	"webdav.username":             {"webdav", "username"},
+	"webdav.password":             {"webdav", "password"},
+	"webdav.remoteDir":            {"webdav", "remoteDir"},
+	"webdav.syncIntervalMins":     {"webdav", "syncIntervalMins"},
+	"webdav.incremental":          {"webdav", "incremental"},
+	"webdav.autoSyncOnChange":     {"webdav", "autoSyncOnChange"},
+	"webdav.backupClipboard":      {"webdav", "backupClipboard"},
+	"webdav.backupSettings":       {"webdav", "backupSettings"},
+	"webdav.syncText":             {"webdav", "syncText"},
+	"webdav.syncHtml":             {"webdav", "syncHtml"},
+	"webdav.syncRtf":              {"webdav", "syncRtf"},
+	"webdav.syncImage":            {"webdav", "syncImage"},
+	"webdav.syncFiles":            {"webdav", "syncFiles"},
 }
 
 const (
@@ -65,6 +81,8 @@ type desktopSettings struct {
 	onAutoStart           func(enabled bool, persist func() error) error
 	onShortcuts           func(bindings settings.Shortcuts, changed string) error
 	onShortcutRecording   func(recording bool)
+	onWinV                func(enabled bool)
+	webdav                webdavService
 	sounds                *windowsSounds
 	backup                settingsBackup
 	settingsScope         *core.Scope
@@ -232,6 +250,9 @@ func (s *desktopSettings) Apply(path string, value any) error {
 	if path == "general.trayIcon" && s.onTrayIcon != nil {
 		s.onTrayIcon(s.store.Snapshot().General.TrayIcon)
 	}
+	if path == "shortcuts.takeOverWinV" && s.onWinV != nil {
+		s.onWinV(s.store.Snapshot().Shortcuts.TakeOverWinV)
+	}
 	if shortcutKey != "" && s.onShortcuts != nil {
 		if err := s.onShortcuts(s.store.Snapshot().Shortcuts, shortcutKey); err != nil {
 			latest := s.store.Snapshot().Shortcuts
@@ -274,6 +295,12 @@ func normalizeSettingValue(path string, value any) (any, error) {
 			return nil, i18n.Error(i18n.ErrorInvalidHistoryCount)
 		}
 		return count, nil
+	case "webdav.syncIntervalMins":
+		mins, err := parseSettingUint(value)
+		if err != nil || mins > 1440 {
+			return nil, i18n.Error(i18n.ErrorInvalidHistoryCount)
+		}
+		return mins, nil
 	case "history.maxStorageMb":
 		mb, err := parseSettingUint(value)
 		if err != nil {
@@ -337,5 +364,26 @@ func settingsValues(snapshot settings.Settings, dataDir string) presentation.Set
 		MaxImageMB:             cfg.Capture.MaxImageMB,
 		OpenClipboardShortcut:  snapshot.Shortcuts.OpenClipboard,
 		OpenPreferenceShortcut: snapshot.Shortcuts.OpenPreference,
+		TakeOverWinV:           snapshot.Shortcuts.TakeOverWinV,
+		WebDAV: presentation.WebDAVSettings{
+			Enabled:          snapshot.WebDAV.Enabled,
+			Endpoint:         snapshot.WebDAV.Endpoint,
+			Username:         snapshot.WebDAV.Username,
+			Password:         snapshot.WebDAV.Password,
+			RemoteDir:        snapshot.WebDAV.RemoteDir,
+			SyncIntervalMins: snapshot.WebDAV.SyncIntervalMins,
+			Incremental:      snapshot.WebDAV.Incremental,
+			AutoSyncOnChange: snapshot.WebDAV.AutoSyncOnChange,
+			BackupClipboard:  snapshot.WebDAV.BackupClipboard,
+			BackupSettings:   snapshot.WebDAV.BackupSettings,
+			SyncText:         snapshot.WebDAV.SyncText,
+			SyncHTML:         snapshot.WebDAV.SyncHTML,
+			SyncRTF:          snapshot.WebDAV.SyncRTF,
+			SyncImage:        snapshot.WebDAV.SyncImage,
+			SyncFiles:        snapshot.WebDAV.SyncFiles,
+			LastSyncAt:       snapshot.WebDAV.LastSyncAt,
+			LastSyncStatus:   snapshot.WebDAV.LastSyncStatus,
+			LastSyncError:    snapshot.WebDAV.LastSyncError,
+		},
 	}
 }

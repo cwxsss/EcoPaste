@@ -195,6 +195,7 @@ func historyRowLeading(cx *core.Scope, state *panelState, item presentation.Hist
 	colors := ui.ColorsOf(cx)
 	var source core.Node
 	fallback := core.View{
+		TestID: "history-type-icon-" + item.ID,
 		Style: core.Style{
 			Width: core.Pt(historyRowIconSize), Height: core.Pt(historyRowIconSize),
 			AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, FlexShrink: core.NoShrink,
@@ -205,7 +206,7 @@ func historyRowLeading(cx *core.Scope, state *panelState, item presentation.Hist
 			Color:  colors.Muted(),
 		}},
 	}
-	if item.SourceIconPath == "" {
+	if item.SourceIconPath == "" || item.SubKind == "html" || item.SubKind == "email" {
 		source = fallback
 	} else {
 		source = bareImage(cx, core.ImageSource{URI: fileURI(item.SourceIconPath)}, historyRowIconSize, fallback, "history-source-icon-"+item.ID)

@@ -34,6 +34,8 @@ type shell struct {
 	onTogglePause    func()
 	onCheckUpdates   func()
 	onRestart        func()
+	onWinV           func(enabled bool)
+	onWinVSuspend    func(suspended bool)
 	wakeBlocked      func() bool
 	hotkeyOwner      *core.Scope
 	hotkeysSuspended bool
@@ -362,6 +364,9 @@ func (s *shell) setShortcutsSuspended(suspended bool) {
 		return
 	}
 	s.hotkeysSuspended = suspended
+	if s.onWinVSuspend != nil {
+		s.onWinVSuspend(suspended)
+	}
 	if suspended {
 		s.releaseHotKeys()
 		return
