@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.0.2](https://github.com/cwxsss/EcoPaste/releases/tag/windows-v2.0.2) (2026-12-22)
+
+### ✨ Features
+
+* Move any copied or pasted history item to the top of the list immediately (keeping pinned items in the pinned section), even for back-to-back copies on Windows. ([26714845](https://github.com/cwxsss/EcoPaste/commit/2671484502711f32857b77d8ff8b3720ba5b7301))
+* Keep a pinned panel visible when pasting, add smooth settings resize and page fade animations, cache rich previews and image sizes, and improve light-mode panel text contrast. ([26714845](https://github.com/cwxsss/EcoPaste/commit/2671484502711f32857b77d8ff8b3720ba5b7301))
+* Point update checks to `cwxsss/EcoPaste`. ([26714845](https://github.com/cwxsss/EcoPaste/commit/2671484502711f32857b77d8ff8b3720ba5b7301))
+
+### 🐛 Bug Fixes
+
+* Snapshot Windows clipboard data before decoding HTML or images, support native PNG clipboard payloads and ANSI text fallback, improve secret detection, and fix shell file icon extraction. ([26714845](https://github.com/cwxsss/EcoPaste/commit/2671484502711f32857b77d8ff8b3720ba5b7301))
+
 ## [2.0.1](https://github.com/cwxsss/EcoPaste/releases/tag/windows-v2.0.1) (2026-12-19)
 
 ### ✨ Features

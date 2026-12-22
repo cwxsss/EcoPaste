@@ -1,5 +1,17 @@
 # 更新日志
 
+## [2.0.2](https://github.com/cwxsss/EcoPaste/releases/tag/windows-v2.0.2) (2026-12-22)
+
+### ✨ 新功能
+
+* 每次复制或粘贴后立即将该条内容移到列表第一位（置顶条目保持在置顶区首位），并避免 Windows 快速连续复制时因时钟粒度导致顺序不变。 ([26714845](https://github.com/cwxsss/EcoPaste/commit/2671484502711f32857b77d8ff8b3720ba5b7301))
+* 置顶面板粘贴时保持面板可见；新增设置窗口平滑缩放与切页淡入动画、富文本预览与图片尺寸缓存，并优化浅色模式面板文字对比度。 ([26714845](https://github.com/cwxsss/EcoPaste/commit/2671484502711f32857b77d8ff8b3720ba5b7301))
+* 将检查更新源指向 `cwxsss/EcoPaste`。 ([26714845](https://github.com/cwxsss/EcoPaste/commit/2671484502711f32857b77d8ff8b3720ba5b7301))
+
+### 🐛 问题修复
+
+* 优化 Windows 剪贴板读取（先快照再解码 HTML/图片），支持原生 PNG 格式直存与 ANSI 文本回退，增强敏感内容检测并修复 Shell 文件图标提取。 ([26714845](https://github.com/cwxsss/EcoPaste/commit/2671484502711f32857b77d8ff8b3720ba5b7301))
+
 ## [2.0.1](https://github.com/cwxsss/EcoPaste/releases/tag/windows-v2.0.1) (2026-12-19)
 
 ### ✨ 新功能
