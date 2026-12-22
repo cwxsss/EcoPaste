@@ -465,6 +465,7 @@ const (
 
 	ErrorOpenUnsupported          = Key("error.openUnsupported")
 	ErrorRevealUnsupported        = Key("error.revealUnsupported")
+	ErrorRevealUnsupportedWindows = Key("error.revealUnsupportedWindows")
 	ErrorNotImage                 = Key("error.notImage")
 	ErrorReadImage                = Key("error.readImage")
 	ErrorSaveImage                = Key("error.saveImage")

@@ -1,6 +1,7 @@
 package desktopui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +35,18 @@ func richSpanStyleAt(spans []core.Span, match string) (core.Style, bool) {
 		offset = end
 	}
 	return core.Style{}, true
+}
+
+func TestRichTextBuilderNormalizesWhitespaceAndTracksMultibyteTail(t *testing.T) {
+	var builder richTextBuilder
+	builder.write(" hello \n\tworld ", richTextStyle{}, false)
+	builder.write("中文", richTextStyle{}, false)
+	builder.lineBreak()
+	builder.lineBreak()
+	got := builder.finish()
+	if len(got) != 1 || got[0].Text != "hello world 中文" {
+		t.Fatalf("finish() = %+v, want one run %q", got, "hello world 中文")
+	}
 }
 
 func TestRichPreviewSpansRendersHTMLFormatting(t *testing.T) {
@@ -148,6 +161,39 @@ func TestRichPreviewMarkHighlightAdaptsToAppearance(t *testing.T) {
 	}
 }
 
+func TestRichPreviewSpansCachesResolvedRenderings(t *testing.T) {
+	ink, accent := core.RGB(testRichInk), core.RGB(0x007aff)
+	source := `<p>cached <b>rich</b> preview</p>`
+	first, firstText := richPreviewSpansAndText("HTML", source, false, ink, accent)
+	second, secondText := richPreviewSpansAndText("html", source, false, ink, accent)
+	if len(first) == 0 || len(second) == 0 || &first[0] != &second[0] {
+		t.Fatalf("repeated renderings did not reuse cached spans: %v vs %v", len(first), len(second))
+	}
+	if firstText != "cached rich preview" || secondText != firstText {
+		t.Fatalf("cached preview text = %q / %q", firstText, secondText)
+	}
+	dark := richPreviewSpans("html", source, true, core.RGB(0xf5f5f7), accent)
+	if len(dark) == 0 || &dark[0] == &first[0] {
+		t.Fatal("dark appearance reused a light appearance cache entry")
+	}
+}
+
+func TestRichPreviewSpansCacheEvictsOldEntries(t *testing.T) {
+	ink, accent := core.RGB(testRichInk), core.RGB(0x007aff)
+	first := richPreviewSpans("html", `<p>entry <b>0</b></p>`, false, ink, accent)
+	for i := 1; i <= richPreviewSpanCacheEntries; i++ {
+		source := fmt.Sprintf(`<p>entry <b>%d</b></p>`, i)
+		richPreviewSpans("html", source, false, ink, accent)
+	}
+	again := richPreviewSpans("html", `<p>entry <b>0</b></p>`, false, ink, accent)
+	if len(first) == 0 || len(again) == 0 || &first[0] == &again[0] {
+		t.Fatal("oldest cache entry was not evicted after the cache filled")
+	}
+	if got := richSpansText(again); got != "entry 0" {
+		t.Fatalf("evicted entry reparse = %q, want %q", got, "entry 0")
+	}
+}
+
 func TestRichPreviewSpansRendersRTFFormatting(t *testing.T) {
 	source := `{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0 Arial;}}{\colortbl;\red255\green0\blue0;}` +
 		`\pard Hello \b bold\b0\par \cf2 red \i italic\i0\par}`
@@ -242,11 +288,7 @@ func TestPanelPreviewRendersRichHTML(t *testing.T) {
 	app.Press("text:Rich clip")
 	app.Key("space")
 	app.WaitFor("id:history-preview", 2*time.Second)
-	views := app.Query("text:Rich HTML")
-	if len(views) != 1 {
-		t.Fatalf("rich preview text views = %d, want 1", len(views))
-	}
-	view := views[0]
+	view := app.WaitFor("text:Rich HTML", 2*time.Second)
 	at := strings.Index(view.Text, "HTML")
 	matched := false
 	for _, span := range view.Spans {

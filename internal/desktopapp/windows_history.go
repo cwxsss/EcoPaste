@@ -5,6 +5,7 @@ package desktopapp
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -50,12 +51,9 @@ func (h *windowsHistory) OpenBehavior() presentation.HistoryOpenBehavior {
 }
 
 func (h *windowsHistory) Copy(ctx context.Context, id string, plain bool) error {
-	entry, err := h.db.FindByID(ctx, id)
+	entry, err := h.findEntry(ctx, id)
 	if err != nil {
 		return err
-	}
-	if entry == nil {
-		return i18n.Error(i18n.HistoryItemMissing)
 	}
 	if h.runtime == nil || h.runtime.service == nil {
 		return i18n.Error(i18n.ClipboardServiceDown)
@@ -63,6 +61,7 @@ func (h *windowsHistory) Copy(ctx context.Context, id string, plain bool) error 
 	if err := h.runtime.service.WriteItem(ctx, entry, plain); err != nil {
 		return err
 	}
+	h.recordUse(ctx, id)
 	h.runtime.triggerSound(sound.Copy)
 	if h.store.Snapshot().Clipboard.Content.CopyThenHideWindow && h.onHide != nil {
 		h.onHide()
@@ -96,12 +95,9 @@ func (h *windowsHistory) Paste(ctx context.Context, id string) error {
 	if h.onPaste == nil {
 		return i18n.Error(i18n.ShellUnavailable)
 	}
-	entry, err := h.db.FindByID(ctx, id)
+	entry, err := h.findEntry(ctx, id)
 	if err != nil {
 		return err
-	}
-	if entry == nil {
-		return i18n.Error(i18n.HistoryItemMissing)
 	}
 	if h.runtime == nil || h.runtime.service == nil {
 		return i18n.Error(i18n.ClipboardServiceDown)
@@ -110,7 +106,23 @@ func (h *windowsHistory) Paste(ctx context.Context, id string) error {
 	if err := h.runtime.service.WriteItem(ctx, entry, plain); err != nil {
 		return err
 	}
+	h.recordUse(ctx, id)
 	return h.onPaste(ctx)
+}
+
+// recordUse bumps updated_at and use_count after a panel copy or paste and
+// refreshes the panel so the reused item moves to the first position.
+func (h *windowsHistory) recordUse(ctx context.Context, id string) {
+	if h.db == nil || id == "" {
+		return
+	}
+	if err := h.db.RecordUse(ctx, id); err != nil {
+		slog.Warn("record clipboard item use", "module", "desktopapp.history", "error", err)
+		return
+	}
+	if h.runtime != nil {
+		h.runtime.signal()
+	}
 }
 
 func (h *windowsHistory) rememberPasteTarget() {
@@ -138,31 +150,30 @@ func (h *windowsHistory) pasteTargetApp() string {
 // SaveNote persists a trimmed note, truncates it to the shared 256-rune
 // limit and applies auto-favorite when a non-empty note is saved.
 func (h *windowsHistory) SaveNote(ctx context.Context, id, value string) error {
-	entry, err := h.db.FindByID(ctx, id)
+	entry, err := h.findEntry(ctx, id)
 	if err != nil {
 		return err
-	}
-	if entry == nil {
-		return i18n.Error(i18n.HistoryItemMissing)
 	}
 	value = strings.TrimSpace(value)
 	var note *string
 	if value != "" {
-		if runes := []rune(value); len(runes) > windowsNoteMaxChars {
-			value = string(runes[:windowsNoteMaxChars])
-		}
+		value = presentation.TruncateRunes(value, windowsNoteMaxChars)
 		note = &value
 	}
-	if err := h.db.SetNote(ctx, id, note); err != nil {
-		return err
+	unchanged := entry.Note == nil && note == nil ||
+		entry.Note != nil && note != nil && *entry.Note == *note
+	if !unchanged {
+		if err := h.db.SetNote(ctx, id, note); err != nil {
+			return err
+		}
 	}
-	if note != nil && h.store != nil && h.store.Snapshot().Clipboard.Content.AutoFavorite {
+	if note != nil && !entry.IsFavorite && h.store != nil && h.store.Snapshot().Clipboard.Content.AutoFavorite {
 		return h.db.MarkFavorite(ctx, id)
 	}
 	return nil
 }
 
-const windowsNoteMaxChars = 256
+const windowsNoteMaxChars = presentation.NoteMaxChars
 
 func (h *windowsHistory) ToggleFavorite(ctx context.Context, id string) (bool, error) {
 	return h.db.ToggleFavorite(ctx, id)
@@ -236,13 +247,14 @@ func (h *windowsHistory) List(ctx context.Context, query presentation.HistoryQue
 	}
 	items := make([]presentation.HistoryItem, 0, len(page.Items))
 	display := historyDisplay(cfg)
+	icons := &historyIconCache{}
 	for _, item := range page.Items {
-		items = append(items, h.item(ctx, item, cfg, display))
+		items = append(items, h.item(ctx, item, cfg, display, icons))
 	}
 	return presentation.HistoryPage{Items: items, Total: page.Total, HasMore: page.HasMore}, nil
 }
 
-func (h *windowsHistory) item(ctx context.Context, entry database.Item, cfg settings.Clipboard, display presentation.PanelDisplay) presentation.HistoryItem {
+func (h *windowsHistory) item(ctx context.Context, entry database.Item, cfg settings.Clipboard, display presentation.PanelDisplay, icons *historyIconCache) presentation.HistoryItem {
 	row := presentation.HistoryItem{
 		ID:            entry.ID,
 		Kind:          string(entry.Kind),
@@ -262,7 +274,7 @@ func (h *windowsHistory) item(ctx context.Context, entry database.Item, cfg sett
 		row.SourceApp = *entry.SourceAppName
 	}
 	if entry.SourceAppIcon != nil && h.appIcons != nil {
-		row.SourceAppIcon = h.appIcons.ExistingPath(*entry.SourceAppIcon)
+		row.SourceAppIcon = icons.sourceApp(h.appIcons, *entry.SourceAppIcon)
 	}
 	if entry.Note != nil {
 		row.Note = *entry.Note
@@ -296,10 +308,10 @@ func (h *windowsHistory) item(ctx context.Context, entry database.Item, cfg sett
 		row.FileSummary = presentation.FileSummary(entries, len(files))
 		row.Files = make([]presentation.HistoryFile, 0, len(entries))
 		for _, fileEntry := range entries {
-			row.Files = append(row.Files, historyFile(fileEntry, h.fileIconPath(ctx, fileEntry)))
+			row.Files = append(row.Files, historyFile(fileEntry, h.fileIconPath(ctx, fileEntry, icons)))
 		}
 		if len(files) == 1 && len(entries) == 1 && entries[0].IsImage && entries[0].Exists {
-			if width, height, ok := storage.ImagePixelSize(entries[0].Path); ok {
+			if width, height, ok := h.cachedImageSize(entries[0].Path); ok {
 				row.ImageWidth = width
 				row.ImageHeight = height
 				row.ImagePath = entries[0].Path
@@ -319,14 +331,47 @@ func historyDisplay(cfg settings.Clipboard) presentation.PanelDisplay {
 	}
 }
 
-func (h *windowsHistory) fileIconPath(ctx context.Context, entry presentation.FileEntry) string {
+type historyFileIconKey struct {
+	cacheKey string
+	exists   bool
+}
+
+type historyIconCache struct {
+	sourceApps map[string]string
+	fileTypes  map[historyFileIconKey]string
+}
+
+func (c *historyIconCache) sourceApp(store *storage.AppIconStore, name string) string {
+	if path, ok := c.sourceApps[name]; ok {
+		return path
+	}
+	if c.sourceApps == nil {
+		c.sourceApps = make(map[string]string)
+	}
+	path := store.ExistingPath(name)
+	c.sourceApps[name] = path
+	return path
+}
+
+func (h *windowsHistory) fileIconPath(ctx context.Context, entry presentation.FileEntry, icons *historyIconCache) string {
 	if h.fileIcons == nil {
 		return ""
 	}
-	if entry.Exists {
-		return h.fileIcons.path(ctx, entry.Path, entry.IsDir, true)
+	key := historyFileIconKey{cacheKey: windowsFileIconCacheKey(entry.Path, entry.IsDir), exists: entry.Exists}
+	if path, ok := icons.fileTypes[key]; ok {
+		return path
 	}
-	return h.fileIcons.Path(ctx, entry.Path, entry.IsDir)
+	if icons.fileTypes == nil {
+		icons.fileTypes = make(map[historyFileIconKey]string)
+	}
+	var path string
+	if entry.Exists {
+		path = h.fileIcons.path(ctx, entry.Path, entry.IsDir, true)
+	} else {
+		path = h.fileIcons.Path(ctx, entry.Path, entry.IsDir)
+	}
+	icons.fileTypes[key] = path
+	return path
 }
 
 func historyFile(entry presentation.FileEntry, iconPath string) presentation.HistoryFile {
@@ -347,11 +392,12 @@ func (h *windowsHistory) Preview(ctx context.Context, id string) (presentation.H
 		return presentation.HistoryPreview{}, err
 	}
 	if entry == nil {
-		return presentation.HistoryPreview{}, fmt.Errorf("history item %q not found", id)
+		return presentation.HistoryPreview{}, i18n.Error(i18n.HistoryItemMissing)
 	}
 	cfg := h.store.Snapshot().Clipboard
 	redact := entry.IsSensitive && cfg.Sensitive.RedactsSecrets()
 	preview := presentation.HistoryPreview{Enabled: true, Kind: string(entry.Kind)}
+	icons := &historyIconCache{}
 	switch entry.Kind {
 	case database.KindImage:
 		preview.Title = i18n.T(i18n.PreviewTitleImage)
@@ -369,14 +415,14 @@ func (h *windowsHistory) Preview(ctx context.Context, id string) (presentation.H
 		preview.Text = presentation.FilePreviewText(entries, len(files))
 		list := &presentation.FilePreviewList{Files: make([]presentation.HistoryFile, 0, len(entries))}
 		for _, fileEntry := range entries {
-			list.Files = append(list.Files, historyFile(fileEntry, h.fileIconPath(ctx, fileEntry)))
+			list.Files = append(list.Files, historyFile(fileEntry, h.fileIconPath(ctx, fileEntry, icons)))
 		}
 		if len(entries) < len(files) {
 			list.Note = i18n.Tf(i18n.FilePreviewTruncated, len(entries), len(files))
 		}
 		preview.FileList = list
 		if len(entries) == 1 && entries[0].IsImage && entries[0].Exists {
-			if _, _, ok := storage.ImagePixelSize(entries[0].Path); ok {
+			if _, _, ok := h.cachedImageSize(entries[0].Path); ok {
 				preview.ImagePath = entries[0].Path
 			}
 		}
@@ -384,14 +430,17 @@ func (h *windowsHistory) Preview(ctx context.Context, id string) (presentation.H
 		preview.Title = i18n.T(i18n.PreviewTitleText)
 		preview.Meta = previewMeta(entry, "")
 		preview.Text = entry.Content
-		if entry.SubKind != nil && (*entry.SubKind == database.SubHTML || *entry.SubKind == database.SubRTF) {
-			if entry.SearchText != nil {
-				preview.Text = *entry.SearchText
-			}
-			if !redact {
-				preview.RichFormat = string(*entry.SubKind)
-				preview.RichText = entry.Content
-			}
+		richSubKind := entry.SubKind != nil && (*entry.SubKind == database.SubHTML || *entry.SubKind == database.SubRTF)
+		if richSubKind && entry.SearchText != nil {
+			preview.Text = *entry.SearchText
+		}
+		whitespace := presentation.IsWhitespaceOnly(preview.Text)
+		if whitespace && entry.Summary != nil {
+			preview.Title = presentation.VisibleWhitespace(*entry.Summary)
+		}
+		if richSubKind && !redact && !whitespace {
+			preview.RichFormat = string(*entry.SubKind)
+			preview.RichText = entry.Content
 		}
 		if redact {
 			preview.Text = clipboard.MaskSecret(preview.Text)
@@ -409,13 +458,18 @@ func previewMeta(item *database.Item, leading string) string {
 	if label == "" || subKind != "" {
 		label = presentation.TypeName(string(item.Kind), subKind)
 	}
-	parts := []string{label}
+	var meta strings.Builder
+	meta.Grow(len(label) + 48)
+	meta.WriteString(label)
 	if item.Size != nil && item.Kind != database.KindImage {
-		parts = append(parts, presentation.FormatBytes(*item.Size))
+		meta.WriteString(" · ")
+		meta.WriteString(presentation.FormatBytes(*item.Size))
 	}
 	if item.SourceAppName != nil && *item.SourceAppName != "" {
-		parts = append(parts, *item.SourceAppName)
+		meta.WriteString(" · ")
+		meta.WriteString(*item.SourceAppName)
 	}
-	parts = append(parts, item.CreatedAt.Local().Format(time.DateTime))
-	return strings.Join(parts, " · ")
+	meta.WriteString(" · ")
+	meta.WriteString(item.CreatedAt.Local().Format(time.DateTime))
+	return meta.String()
 }

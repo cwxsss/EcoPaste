@@ -10,6 +10,20 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
+func TestHighlightMatcherEqualityIgnoresCaseOnlyChanges(t *testing.T) {
+	first := compileHighlightQuery("Hello WORLD")
+	second := compileHighlightQuery("hello world")
+	if !equalHighlightMatchers(first, second) {
+		t.Fatal("case-only query change should keep the compiled matcher")
+	}
+	if equalHighlightMatchers(first, compileHighlightQuery("hello")) {
+		t.Fatal("different query tokens should replace the compiled matcher")
+	}
+	if !equalHighlightMatchers(nil, nil) || equalHighlightMatchers(first, nil) {
+		t.Fatal("empty matchers should only equal other empty matchers")
+	}
+}
+
 func TestHighlightTokensDedupesAndSplits(t *testing.T) {
 	tokens := highlightTokens("  Hello   hello WORLD  ")
 	if len(tokens) != 2 {
@@ -187,7 +201,7 @@ func TestPanelSearchHighlightsRowKeywords(t *testing.T) {
 		t.Fatalf("unmatched background = %#x, want none", unmatched)
 	}
 
-	app.Press("id:history-search-clear")
+	app.Clear("id:history-search")
 	app.WaitUntil(2*time.Second, func() bool {
 		bg, _, ok := highlightAt(app, "text:Hello World", "World")
 		return ok && bg == 0
@@ -211,4 +225,111 @@ func TestPanelSearchHighlightsFileNames(t *testing.T) {
 		bg, _, ok := highlightAt(app, "text:report.pdf", "report")
 		return ok && bg == core.RGB(highlightBackgroundLight)
 	})
+}
+
+func TestHighlightASCIISpansMatchRunePath(t *testing.T) {
+	tests := []struct {
+		text   string
+		tokens []string
+	}{
+		{text: "Hello World", tokens: []string{"WORLD"}},
+		{text: "ababa", tokens: []string{"aba"}},
+		{text: "abc", tokens: []string{"ab", "bc"}},
+		{text: "EcoPaste clipboard manager", tokens: []string{"eco", "paste", "manager"}},
+		{text: "no match here", tokens: []string{"zzz"}},
+	}
+	for _, tc := range tests {
+		matcher := newHighlightMatcher(tc.tokens)
+		if matcher == nil || !matcher.asciiOnly {
+			t.Fatalf("matcher for %q should use the ASCII fast path", tc.tokens)
+		}
+		got := matcher.spans(tc.text, false)
+		fallback := *matcher
+		fallback.asciiOnly = false
+		want := fallback.spans(tc.text, false)
+		if len(got) != len(want) {
+			t.Fatalf("spans(%q) = %d spans, rune path = %d", tc.text, len(got), len(want))
+		}
+		for i := range got {
+			if got[i].Content != want[i].Content ||
+				got[i].Style.Background != want[i].Style.Background ||
+				got[i].Style.Color != want[i].Style.Color ||
+				got[i].Style.CornerRadius != want[i].Style.CornerRadius {
+				t.Fatalf("span[%d] = %#v, rune path = %#v", i, got[i], want[i])
+			}
+		}
+	}
+}
+
+func TestHighlightUnicodeSpansMatchRunePath(t *testing.T) {
+	tests := []struct {
+		text   string
+		tokens []string
+	}{
+		{text: "复制的文本内容可以通过搜索关键词高亮显示", tokens: []string{"搜索"}},
+		{text: "Hello 世界 Hello", tokens: []string{"hello", "世界"}},
+		{text: "K😀𐐀k", tokens: []string{"k", "𐐨"}},
+		{text: "abab世界ababa", tokens: []string{"aba"}},
+		{text: "坏\xff字节", tokens: []string{"坏"}},
+	}
+	for _, tc := range tests {
+		matcher := newHighlightMatcher(tc.tokens)
+		got := matcher.spans(tc.text, false)
+		want := runeHighlightSpans(tc.text, matcher, false)
+		if len(got) != len(want) {
+			t.Fatalf("spans(%q) = %d spans, rune path = %d", tc.text, len(got), len(want))
+		}
+		for i := range got {
+			if got[i].Content != want[i].Content ||
+				got[i].Style.Background != want[i].Style.Background ||
+				got[i].Style.Color != want[i].Style.Color ||
+				got[i].Style.CornerRadius != want[i].Style.CornerRadius {
+				t.Fatalf("span[%d] = %#v, rune path = %#v", i, got[i], want[i])
+			}
+		}
+	}
+}
+
+func runeHighlightSpans(text string, matcher *highlightMatcher, dark bool) []core.Span {
+	runes := []rune(text)
+	ranges := matcher.rangesInRunes(runes)
+	if len(ranges) == 0 {
+		return nil
+	}
+	style := highlightSpanStyle(dark)
+	spans := make([]core.Span, 0, len(ranges)*2+1)
+	start := 0
+	for _, r := range ranges {
+		if r[0] > start {
+			spans = append(spans, core.Span{Content: string(runes[start:r[0]])})
+		}
+		spans = append(spans, core.Span{Content: string(runes[r[0]:r[1]]), Style: style})
+		start = r[1]
+	}
+	if start < len(runes) {
+		spans = append(spans, core.Span{Content: string(runes[start:])})
+	}
+	return spans
+}
+
+func BenchmarkHighlightSpans(b *testing.B) {
+	cases := []struct {
+		name   string
+		text   string
+		tokens []string
+	}{
+		{name: "ascii-single", text: "EcoPaste clipboard manager keeps copied text searchable", tokens: []string{"paste"}},
+		{name: "ascii-multiple", text: "EcoPaste clipboard manager keeps copied text searchable", tokens: []string{"eco", "manager", "text"}},
+		{name: "unicode", text: "复制的文本内容可以通过搜索关键词高亮显示", tokens: []string{"搜索"}},
+	}
+	for _, tc := range cases {
+		matcher := newHighlightMatcher(tc.tokens)
+		b.Run(tc.name, func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				if matcher.spans(tc.text, false) == nil {
+					b.Fatal("expected matching spans")
+				}
+			}
+		})
+	}
 }

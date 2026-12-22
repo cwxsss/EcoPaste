@@ -93,8 +93,10 @@ func TestPanelRowSelectedTextSwitchesToAlternateInk(t *testing.T) {
 		t.Fatalf("selected title color = %v, want on-accent %v", title.TextStyle.Color, onAccent)
 	}
 	second := app.WaitFor("text:Second clip", 2*time.Second)
-	if second.TextStyle.Color != theme.Light.Text {
-		t.Fatalf("unselected title color = %v, want text %v", second.TextStyle.Color, theme.Light.Text)
+	lightPalette := ui.Palette{Text: theme.Light.Text, OnAccent: theme.Light.AccentText}
+	wantTitle := panelLabelInk(lightPalette, false)
+	if second.TextStyle.Color != wantTitle {
+		t.Fatalf("unselected title color = %v, want label ink %v", second.TextStyle.Color, wantTitle)
 	}
 	if preview := app.Find("text:First preview"); preview.TextStyle.Color != ui.Alpha(onAccent, 0.9) {
 		t.Fatalf("selected preview color = %v, want 90%% on-accent", preview.TextStyle.Color)
@@ -104,10 +106,11 @@ func TestPanelRowSelectedTextSwitchesToAlternateInk(t *testing.T) {
 	app.WaitUntil(2*time.Second, func() bool {
 		return app.Find("text:Second clip").TextStyle.Color == onAccent
 	})
-	if first := app.Find("text:First clip"); first.TextStyle.Color != theme.Light.Text {
-		t.Fatalf("previous title color = %v, want normal text %v", first.TextStyle.Color, theme.Light.Text)
+	if first := app.Find("text:First clip"); first.TextStyle.Color != wantTitle {
+		t.Fatalf("previous title color = %v, want label ink %v", first.TextStyle.Color, wantTitle)
 	}
-	if preview := app.Find("text:First preview"); preview.TextStyle.Color != theme.Light.TextMuted {
-		t.Fatalf("previous preview color = %v, want muted %v", preview.TextStyle.Color, theme.Light.TextMuted)
+	wantPreview := panelSecondaryInk(lightPalette, false)
+	if preview := app.Find("text:First preview"); preview.TextStyle.Color != wantPreview {
+		t.Fatalf("previous preview color = %v, want secondary ink %v", preview.TextStyle.Color, wantPreview)
 	}
 }

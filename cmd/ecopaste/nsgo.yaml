@@ -16,7 +16,7 @@ build:
   targets: [macos_arm64, macos_x64]
 
 release:
-  github: ayangweb/EcoPaste
+  github: cwxsss/EcoPaste
 
 updates:
   key: "ubRh/ZdLbV8yDhAmBvjrH82ZJRpliuUs3zDQ2TPzQz0="

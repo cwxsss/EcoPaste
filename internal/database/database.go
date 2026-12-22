@@ -23,8 +23,10 @@ var schema string
 // keeps the watcher, cleanup and UI on a single writer without lock
 // contention.
 type DB struct {
-	mu  sync.RWMutex
-	sql *sql.DB
+	mu        sync.RWMutex
+	sql       *sql.DB
+	stampMu   sync.Mutex
+	lastStamp time.Time
 }
 
 // schemaVersion is the 2.0.0 baseline. A released 1.x database is imported
@@ -181,6 +183,31 @@ const timestampLayout = "2006-01-02T15:04:05.000000000Z"
 func formatTime(value time.Time) string { return value.UTC().Format(timestampLayout) }
 
 func now() string { return formatTime(time.Now()) }
+
+// nextStamp returns a UTC timestamp strictly after any previously issued or
+// observed stamp on this DB handle, avoiding sort ties on coarse clocks.
+func (d *DB) nextStamp() time.Time {
+	stamp := time.Now().UTC()
+	d.stampMu.Lock()
+	if !stamp.After(d.lastStamp) {
+		stamp = d.lastStamp.Add(time.Nanosecond)
+	}
+	d.lastStamp = stamp
+	d.stampMu.Unlock()
+	return stamp
+}
+
+func (d *DB) observeStamp(stamp time.Time) {
+	if stamp.IsZero() {
+		return
+	}
+	stamp = stamp.UTC()
+	d.stampMu.Lock()
+	if stamp.After(d.lastStamp) {
+		d.lastStamp = stamp
+	}
+	d.stampMu.Unlock()
+}
 
 func parseTime(value string) time.Time {
 	parsed, _ := time.Parse(timestampLayout, value)

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/ayangweb/EcoPaste/internal/boundedcache"
+	"github.com/ayangweb/EcoPaste/internal/clipboard"
 	"github.com/ayangweb/EcoPaste/internal/database"
 	"github.com/ayangweb/EcoPaste/internal/native/windows"
 	"github.com/ayangweb/EcoPaste/internal/storage"
@@ -17,11 +18,30 @@ import (
 const (
 	windowsFileIconCacheLimit = 512
 	windowsDirectoryIconKey   = "<dir>"
+	windowsFileIconPathPrefix = "path:"
+	// windowsFileIconFailure marks an unresolved icon. It is stored only for
+	// per-file keys so one bad file cannot poison every file of its type.
+	windowsFileIconFailure = "\x00"
 )
 
-// windowsFileIconCache maps a file type to one cached shell icon. Failed
-// lookups stay in memory so scrolling does not ask the shell for the same
-// path again.
+// windowsPerFileIconExtensions lists types whose icon comes from the file
+// itself instead of its extension. Caching these by extension would show the
+// first executable or shortcut's icon for every later file of that type.
+var windowsPerFileIconExtensions = map[string]struct{}{
+	".appref-ms": {},
+	".cpl":       {},
+	".cur":       {},
+	".exe":       {},
+	".ico":       {},
+	".lnk":       {},
+	".msc":       {},
+	".scr":       {},
+	".url":       {},
+}
+
+// windowsFileIconCache maps a file type, or a single path for types with
+// per-file icons, to one cached shell icon. Failed per-file lookups stay in
+// memory so scrolling does not ask the shell for the same path again.
 type windowsFileIconCache struct {
 	db    *database.DB
 	store *storage.FileIconStore
@@ -40,19 +60,24 @@ func newWindowsFileIconCache(db *database.DB, store *storage.FileIconStore) *win
 
 // Files saves icons at capture time, before their sources can disappear while
 // the history panel remains closed.
-func (c *windowsFileIconCache) Files(ctx context.Context, paths []string) {
+func (c *windowsFileIconCache) Files(ctx context.Context, files []clipboard.FileReference) {
 	if c == nil {
 		return
 	}
-	for _, path := range paths {
+	seen := make(map[string]struct{}, len(files))
+	for _, file := range files {
 		if ctx.Err() != nil {
 			return
 		}
-		info, err := os.Stat(path)
-		if err != nil {
+		if !file.Exists {
 			continue
 		}
-		c.path(ctx, path, info.IsDir(), true)
+		key := windowsFileIconCacheKey(file.Path, file.IsDir)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		c.path(ctx, file.Path, file.IsDir, true)
 	}
 }
 
@@ -72,7 +97,7 @@ func (c *windowsFileIconCache) path(ctx context.Context, path string, isDir, kno
 	}
 	key := windowsFileIconCacheKey(path, isDir)
 	if name, ok := c.files.Get(key); ok {
-		if name == "" {
+		if name == windowsFileIconFailure {
 			return ""
 		}
 		if path := c.store.ExistingPath(name); path != "" {
@@ -91,15 +116,18 @@ func (c *windowsFileIconCache) path(ctx context.Context, path string, isDir, kno
 		_, err := os.Stat(path)
 		exists = err == nil
 	}
-	if exists {
-		if name := storeWindowsFileIconPNG(c.store, c.load(path), storage.FileIconMaxEdge); name != nil {
-			if err := c.db.UpsertFileIcon(ctx, key, *name); err == nil {
-				c.files.Put(key, *name)
-				return c.iconPath(*name)
-			}
+	if !exists {
+		return ""
+	}
+	if name := storeWindowsFileIconPNG(c.store, c.load(path), storage.FileIconMaxEdge); name != nil {
+		if err := c.db.UpsertFileIcon(ctx, key, *name); err == nil {
+			c.files.Put(key, *name)
+			return c.iconPath(*name)
 		}
 	}
-	c.files.Put(key, "")
+	if strings.HasPrefix(key, windowsFileIconPathPrefix) {
+		c.files.Put(key, windowsFileIconFailure)
+	}
 	return ""
 }
 
@@ -120,11 +148,11 @@ func windowsFileIconCacheKey(path string, isDir bool) string {
 	if isDir {
 		return windowsDirectoryIconKey
 	}
-	ext := filepath.Ext(path)
-	if ext == "" {
-		return filepath.Base(path)
+	ext := strings.ToLower(filepath.Ext(path))
+	if _, perFile := windowsPerFileIconExtensions[ext]; perFile || ext == "" {
+		return windowsFileIconPathPrefix + strings.ToLower(filepath.Clean(path))
 	}
-	return strings.ToLower(ext)
+	return ext
 }
 
 func storeWindowsFileIconPNG(store *storage.FileIconStore, data []byte, maxEdge int) *string {

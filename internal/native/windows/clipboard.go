@@ -6,13 +6,17 @@
 package windows
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image/png"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/ayangweb/EcoPaste/internal/i18n"
@@ -39,6 +43,8 @@ var (
 	globalFree   = kernel32.NewProc("GlobalFree")
 
 	dragQueryFileW = shell32.NewProc("DragQueryFileW")
+
+	multiByteToWideChar = kernel32.NewProc("MultiByteToWideChar")
 
 	htmlClipboardFormat = sync.OnceValue(func() uintptr { return clipboardFormat("HTML Format") })
 	rtfClipboardFormat  = sync.OnceValue(func() uintptr { return clipboardFormat("Rich Text Format") })
@@ -96,39 +102,96 @@ func open() error {
 	return fmt.Errorf("open clipboard: %w", last)
 }
 
-// ReadPasteboard snapshots every representation EcoPaste can store.
+// ReadPasteboard snapshots every representation EcoPaste can store. Only the
+// clipboard copy happens while the Win32 clipboard is open; decoding HTML and
+// images runs afterwards so other applications are not blocked by the work.
 func ReadPasteboard() (Reading, error) {
 	if err := open(); err != nil {
 		return Reading{}, err
 	}
-	defer closeClipboard.Call()
-
-	var out Reading
-	if raw, ok := clipboardBytes(cfUnicodeText); ok {
-		out.Text = decodeUTF16Z(raw)
-	}
-	if format := htmlClipboardFormat(); format != 0 {
-		if raw, ok := clipboardBytes(format); ok {
-			out.HTML = extractHTMLFragment(raw)
+	var (
+		out                                               Reading
+		textRaw, ansiRaw, htmlRaw, rtfRaw, dibRaw, pngRaw []byte
+		hasText, hasANSI, hasHTML, hasRTF, hasDIB, hasPNG bool
+	)
+	func() {
+		defer closeClipboard.Call()
+		textRaw, hasText = clipboardBytes(cfUnicodeText)
+		if !hasText {
+			ansiRaw, hasANSI = clipboardBytes(cfText)
 		}
-	}
-	if format := rtfClipboardFormat(); format != 0 {
-		if raw, ok := clipboardBytes(format); ok {
-			out.RTF = string(trimNUL(raw))
+		if format := htmlClipboardFormat(); format != 0 {
+			htmlRaw, hasHTML = clipboardBytes(format)
 		}
+		if format := rtfClipboardFormat(); format != 0 {
+			rtfRaw, hasRTF = clipboardBytes(format)
+		}
+		if raw, ok := clipboardBytes(cfDIBV5); ok {
+			dibRaw, hasDIB = raw, true
+		} else if raw, ok := clipboardBytes(cfDIB); ok {
+			dibRaw, hasDIB = raw, true
+		}
+		if format := pngClipboardFormat(); format != 0 {
+			pngRaw, hasPNG = clipboardBytes(format)
+		}
+		if handle, _, _ := getClipboardData.Call(cfHDrop); handle != 0 {
+			out.Files = readDropFiles(handle)
+		}
+	}()
+	if hasText {
+		out.Text = decodeUTF16Z(textRaw)
+	} else if hasANSI {
+		out.Text = decodeANSI(ansiRaw)
 	}
-	if raw, ok := clipboardBytes(cfDIBV5); ok {
-		out.PNG, _ = dibToPNG(raw)
-	} else if raw, ok := clipboardBytes(cfDIB); ok {
-		out.PNG, _ = dibToPNG(raw)
+	if hasHTML {
+		out.HTML = extractHTMLFragment(htmlRaw)
 	}
-	if handle, _, _ := getClipboardData.Call(cfHDrop); handle != 0 {
-		out.Files = readDropFiles(handle)
+	if hasRTF {
+		out.RTF = string(trimNUL(rtfRaw))
+	}
+	if hasPNG {
+		out.PNG = validatedPNG(pngRaw)
+	}
+	if len(out.PNG) == 0 && hasDIB {
+		out.PNG, _ = dibToPNG(dibRaw)
 	}
 	if out.Text == "" && out.HTML == "" && out.RTF == "" && len(out.PNG) == 0 && len(out.Files) == 0 {
 		return Reading{}, nil
 	}
 	return out, nil
+}
+
+// validatedPNG accepts apps that publish only the registered "PNG" format
+// without CF_DIB, while rejecting truncated or unrelated bytes. Apps that
+// publish both formats get the exact PNG bytes instead of a DIB re-encode.
+func validatedPNG(data []byte) []byte {
+	if len(data) == 0 {
+		return nil
+	}
+	if _, err := png.Decode(bytes.NewReader(data)); err != nil {
+		return nil
+	}
+	return data
+}
+
+// decodeANSI reads legacy CF_TEXT data using the system ANSI code page.
+func decodeANSI(data []byte) string {
+	if end := bytes.IndexByte(data, 0); end >= 0 {
+		data = data[:end]
+	}
+	if len(data) == 0 {
+		return ""
+	}
+	size, _, _ := multiByteToWideChar.Call(0, 0, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), 0, 0)
+	if size == 0 {
+		return ""
+	}
+	buffer := make([]uint16, int(size))
+	written, _, _ := multiByteToWideChar.Call(0, 0, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), uintptr(unsafe.Pointer(&buffer[0])), size)
+	if written == 0 {
+		return ""
+	}
+	return string(utf16.Decode(buffer[:written]))
 }
 
 func clipboardFormat(name string) uintptr {
@@ -140,22 +203,30 @@ func clipboardFormat(name string) uintptr {
 	return id
 }
 
-func clipboardBytes(format uintptr) ([]byte, bool) {
+func clipboardView(format uintptr) ([]byte, uintptr, bool) {
 	handle, _, _ := getClipboardData.Call(format)
 	if handle == 0 {
-		return nil, false
+		return nil, 0, false
 	}
 	size, _, _ := globalSize.Call(handle)
 	if size == 0 {
-		return nil, false
+		return nil, 0, false
 	}
 	ptr, _, _ := globalLock.Call(handle)
 	if ptr == 0 {
+		return nil, 0, false
+	}
+	return ptrBytes(ptr, int(size)), handle, true
+}
+
+func clipboardBytes(format uintptr) ([]byte, bool) {
+	view, handle, ok := clipboardView(format)
+	if !ok {
 		return nil, false
 	}
 	defer globalUnlock.Call(handle)
-	data := make([]byte, size)
-	copy(data, ptrBytes(ptr, int(size)))
+	data := make([]byte, len(view))
+	copy(data, view)
 	return data, true
 }
 
@@ -172,28 +243,120 @@ func trimNUL(data []byte) []byte {
 }
 
 func decodeUTF16Z(raw []byte) string {
-	count := len(raw) / 2
-	if count == 0 {
+	if len(raw) < 2 {
 		return ""
 	}
-	units := make([]uint16, 0, count)
+	var out []byte
+	reservedWide := false
 	for i := 0; i+1 < len(raw); i += 2 {
-		value := binary.LittleEndian.Uint16(raw[i : i+2])
-		if value == 0 {
+		unit := binary.LittleEndian.Uint16(raw[i:])
+		if unit == 0 {
 			break
 		}
-		units = append(units, value)
+		if out == nil {
+			if unit < utf8.RuneSelf {
+				out = make([]byte, 0, len(raw)/2)
+			} else {
+				out = make([]byte, 0, len(raw)+len(raw)/2)
+				reservedWide = true
+			}
+		}
+		if unit < utf8.RuneSelf {
+			out = append(out, byte(unit))
+			continue
+		}
+		if !reservedWide {
+			if target := len(raw) + len(raw)/2; cap(out) < target {
+				out = slices.Grow(out, target-len(out))
+			}
+			reservedWide = true
+		}
+		if unit < 0xD800 || unit >= 0xE000 {
+			out = appendUTF8(out, rune(unit))
+			continue
+		}
+		if unit < 0xDC00 && i+3 < len(raw) {
+			low := binary.LittleEndian.Uint16(raw[i+2:])
+			if low >= 0xDC00 && low < 0xE000 {
+				out = appendUTF8(out, utf16.DecodeRune(rune(unit), rune(low)))
+				i += 2
+				continue
+			}
+		}
+		out = appendUTF8(out, utf8.RuneError)
 	}
-	return string(utf16.Decode(units))
+	if len(out) == 0 {
+		return ""
+	}
+	return unsafe.String(unsafe.SliceData(out), len(out))
+}
+
+func appendUTF8(dst []byte, r rune) []byte {
+	switch {
+	case r < 0x80:
+		return append(dst, byte(r))
+	case r < 0x800:
+		return append(dst, byte(0xC0|r>>6), byte(0x80|r&0x3F))
+	case r < 0x10000:
+		return append(dst, byte(0xE0|r>>12), byte(0x80|r>>6&0x3F), byte(0x80|r&0x3F))
+	default:
+		return append(dst, byte(0xF0|r>>18), byte(0x80|r>>12&0x3F), byte(0x80|r>>6&0x3F), byte(0x80|r&0x3F))
+	}
 }
 
 func encodeUTF16Z(text string) []byte {
-	units := utf16.Encode([]rune(text))
-	buf := make([]byte, (len(units)+1)*2)
-	for i, unit := range units {
-		binary.LittleEndian.PutUint16(buf[i*2:], unit)
+	if isASCII(text) {
+		buf := make([]byte, len(text)*2+2)
+		for index := 0; index < len(text); index++ {
+			buf[index*2] = text[index]
+		}
+		return buf
 	}
+	buf := make([]byte, utf16EncodedSize(text)+2)
+	putUTF16(buf, text)
 	return buf
+}
+
+func isASCII(text string) bool {
+	for index := 0; index < len(text); index++ {
+		if text[index] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// utf16EncodedSize reports the little-endian UTF-16 byte length without the
+// terminator, matching utf16.Encode over the string's runes.
+func utf16EncodedSize(text string) int {
+	size := 0
+	for _, r := range text {
+		if r >= 0x10000 {
+			size += 4
+			continue
+		}
+		size += 2
+	}
+	return size
+}
+
+// putUTF16 writes text into dst as little-endian UTF-16, replacing invalid
+// runes with U+FFFD the same way utf16.Encode does, and returns the written
+// byte length.
+func putUTF16(dst []byte, text string) int {
+	offset := 0
+	for _, r := range text {
+		if r >= 0x10000 {
+			r1, r2 := utf16.EncodeRune(r)
+			binary.LittleEndian.PutUint16(dst[offset:], uint16(r1))
+			binary.LittleEndian.PutUint16(dst[offset+2:], uint16(r2))
+			offset += 4
+			continue
+		}
+		binary.LittleEndian.PutUint16(dst[offset:], uint16(r))
+		offset += 2
+	}
+	return offset
 }
 
 func readDropFiles(handle uintptr) []string {
@@ -202,12 +365,17 @@ func readDropFiles(handle uintptr) []string {
 		return nil
 	}
 	paths := make([]string, 0, count)
+	var buf []uint16
 	for i := uintptr(0); i < count; i++ {
 		length, _, _ := dragQueryFileW.Call(handle, i, 0, 0)
 		if length == 0 {
 			continue
 		}
-		buf := make([]uint16, length+1)
+		if cap(buf) < int(length)+1 {
+			buf = make([]uint16, length+1)
+		} else {
+			buf = buf[:length+1]
+		}
 		copied, _, _ := dragQueryFileW.Call(handle, i, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 		if copied == 0 {
 			continue
@@ -317,24 +485,17 @@ func WritePasteboard(content WriteContent) error {
 }
 
 func encodeDropFiles(files []string) []byte {
-	encoded := make([][]uint16, len(files))
-	size := 20 + 2
-	for i, path := range files {
-		units := utf16.Encode([]rune(path))
-		encoded[i] = units
-		size += (len(units) + 1) * 2
+	size := 22
+	for _, path := range files {
+		size += utf16EncodedSize(path) + 2
 	}
 	buf := make([]byte, size)
 	binary.LittleEndian.PutUint32(buf[0:4], 20)
 	binary.LittleEndian.PutUint32(buf[12:16], 0)
 	binary.LittleEndian.PutUint32(buf[16:20], 1)
 	offset := 20
-	for _, units := range encoded {
-		for _, unit := range units {
-			binary.LittleEndian.PutUint16(buf[offset:], unit)
-			offset += 2
-		}
-		offset += 2
+	for _, path := range files {
+		offset += putUTF16(buf[offset:], path) + 2
 	}
 	return buf
 }

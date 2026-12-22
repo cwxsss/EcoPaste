@@ -202,6 +202,7 @@
     "readImage": "Couldn’t read the image: %w",
     "restoreDefaultDir": "Couldn’t restore the default data folder: %w",
     "revealUnsupported": "This item can’t be shown in Finder",
+    "revealUnsupportedWindows": "This item can’t be shown in File Explorer",
     "saveApp": "Couldn’t save the source app: %w",
     "saveImage": "Couldn’t save the image: %w",
     "selectBundle": "Select a macOS app (.app)",

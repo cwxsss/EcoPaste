@@ -27,24 +27,26 @@ import (
 )
 
 type windowsHistory struct {
-	db          *database.DB
-	store       *settings.Store
-	images      *storage.ImageStore
-	appIcons    *storage.AppIconStore
-	fileIcons   *windowsFileIconCache
-	runtime     *windowsClipboardRuntime
-	changed     <-chan struct{}
-	policy      *sourceapp.Policy
-	excluded    func(string) bool
-	pasteMu     sync.Mutex
-	pasteTarget string
-	drag        dragState
-	onPaste     func(context.Context) error
-	onHide      func()
-	openURL     func(string) error
-	openPath    func(string) error
-	revealPath  func(string) error
-	saveFile    func(context.Context, core.SaveOptions) (bool, error)
+	db             *database.DB
+	store          *settings.Store
+	images         *storage.ImageStore
+	appIcons       *storage.AppIconStore
+	fileIcons      *windowsFileIconCache
+	runtime        *windowsClipboardRuntime
+	changed        <-chan struct{}
+	policy         *sourceapp.Policy
+	excluded       func(string) bool
+	pasteMu        sync.Mutex
+	pasteTarget    string
+	drag           dragState
+	imageSizesOnce sync.Once
+	imageSizes     *fileImageSizeCache
+	onPaste        func(context.Context) error
+	onHide         func()
+	openURL        func(string) error
+	openPath       func(string) error
+	revealPath     func(string) error
+	saveFile       func(context.Context, core.SaveOptions) (bool, error)
 }
 
 func newPlatformRunner() (*runner, error) {
@@ -209,9 +211,8 @@ func newPlatformRunner() (*runner, error) {
 			return openFolderWithFailure(app, pathBox.Load().Logs, i18n.OpenLogsFailed)
 		}
 		config.openLink = func(target string) error { return openExternalURL(app, target) }
-		config.resizeSettings = func(scope *core.Scope, height float64) {
-			resizeSettingsWindow(scope, height)
-		}
+		resizer := newSettingsWindowResizer()
+		config.resizeSettings = resizer.resize
 		history.openURL = func(target string) error { return openExternalURL(app, target) }
 		history.openPath = func(path string) error {
 			return openFileWithFailure(app, path, i18n.ErrorOpenFile)
@@ -300,11 +301,23 @@ func newPlatformRunner() (*runner, error) {
 			})
 		}
 		history.onPaste = func(ctx context.Context) error {
-			return hideAndPasteWithTarget(ctx, app, func() {
-				if current.hidePanel != nil {
-					current.hidePanel()
-				}
-			}, focusHost.restorePasteTarget, current.showPanel, func() {
+			return pasteIntoForeground(ctx, app, func() func(bool) {
+				pinned := current.model.Pinned != nil && current.model.Pinned.Get()
+				return preparePanelPaste(
+					pinned,
+					func() {
+						if current.hidePanel != nil {
+							current.hidePanel()
+						}
+						focusHost.restorePasteTarget()
+					},
+					current.showPanel,
+					focusHost.restorePasteTarget,
+					func() {
+						focusHost.reshown(app, panel, nil)
+					},
+				)
+			}, func() {
 				runtime.triggerSound(sound.Paste)
 			})
 		}

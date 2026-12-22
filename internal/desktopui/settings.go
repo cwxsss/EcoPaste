@@ -14,14 +14,16 @@ import (
 )
 
 type settingsState struct {
-	model      SettingsModel
-	post       func(func())
-	readOnly   bool
-	scope      *core.Scope
-	notices    *noticeCenter
-	values     *core.Signal[presentation.SettingsValues]
-	tab        *core.Signal[string]
-	pageHeight float64
+	model         SettingsModel
+	post          func(func())
+	readOnly      bool
+	scope         *core.Scope
+	notices       *noticeCenter
+	values        *core.Signal[presentation.SettingsValues]
+	tab           *core.Signal[string]
+	pageFade      *core.AnimatedValue
+	pageFadeStyle *core.AnimatedStyle
+	pageHeight    float64
 
 	appRulesOpen      *core.Signal[string]
 	shortcutTarget    *core.Signal[string]
@@ -60,6 +62,7 @@ func newSettingsState(cx *core.Scope, model Model) *settingsState {
 	if post == nil && cx != nil {
 		post = cx.Post
 	}
+	pageFade := core.NewAnimatedValue(cx, 1)
 	state := &settingsState{
 		model:               model.Settings,
 		post:                post,
@@ -67,6 +70,8 @@ func newSettingsState(cx *core.Scope, model Model) *settingsState {
 		scope:               cx,
 		notices:             newNoticeCenter(cx),
 		tab:                 core.NewSignal(cx, "general"),
+		pageFade:            pageFade,
+		pageFadeStyle:       &core.AnimatedStyle{Opacity: pageFade},
 		appRulesOpen:        core.NewSignal(cx, ""),
 		backupBusy:          core.NewSignal(cx, false),
 		backupPasswordOpen:  core.NewSignal(cx, false),
@@ -388,7 +393,8 @@ func SettingsWindow(model Model) func(*core.Scope) core.Node {
 				children = append(children, aboutSettings(cx, state, model, output, dark, disabled))
 			}
 			return core.View{
-				Style:    core.Style{Width: core.Pct(100), MaxWidth: core.Pt(480), Gap: 24, Padding: core.Edges{Left: 28, Right: 28, Top: 20, Bottom: 28}, AlignSelf: core.AlignCenter},
+				TestID:   "settings-page",
+				Style:    core.Style{Width: core.Pct(100), MaxWidth: core.Pt(480), Gap: 24, Padding: core.Edges{Left: 28, Right: 28, Top: 20, Bottom: 28}, AlignSelf: core.AlignCenter, Animated: state.pageFadeStyle},
 				OnLayout: func(bounds core.Bounds) { state.reportPageHeight(bounds.Size.Height) },
 				Children: children,
 			}
@@ -406,6 +412,7 @@ func SettingsWindow(model Model) func(*core.Scope) core.Node {
 			Children: []core.Node{
 				settingsTabBar(cx, state.tab, func(id string) {
 					state.commitWebDAVDraft()
+					startSettingsPageFade(cx, state)
 					if id != "about" {
 						state.notices.dismiss(settingsAboutNoticeID)
 					}

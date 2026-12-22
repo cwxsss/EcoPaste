@@ -5,12 +5,45 @@ package windows
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"testing"
 	"unicode/utf16"
+	"unicode/utf8"
 )
+
+func TestValidatedPNGFallback(t *testing.T) {
+	var encoded bytes.Buffer
+	source := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	source.Set(0, 0, color.RGBA{R: 255, A: 255})
+	if err := png.Encode(&encoded, source); err != nil {
+		t.Fatal(err)
+	}
+	if got := validatedPNG(encoded.Bytes()); !bytes.Equal(got, encoded.Bytes()) {
+		t.Fatal("valid PNG-only clipboard data was rejected")
+	}
+	if got := validatedPNG([]byte("not a png")); got != nil {
+		t.Fatalf("invalid PNG format bytes were accepted: %d bytes", len(got))
+	}
+	if got := validatedPNG(nil); got != nil {
+		t.Fatal("empty PNG format bytes were accepted")
+	}
+	truncated := encoded.Bytes()[:encoded.Len()-4]
+	if got := validatedPNG(truncated); got != nil {
+		t.Fatalf("truncated PNG format bytes were accepted: %d bytes", len(got))
+	}
+}
+
+func TestDecodeANSIText(t *testing.T) {
+	if got := decodeANSI([]byte("legacy\x00ignored")); got != "legacy" {
+		t.Fatalf("decodeANSI = %q, want legacy", got)
+	}
+	if got := decodeANSI(nil); got != "" {
+		t.Fatalf("decodeANSI(nil) = %q", got)
+	}
+}
 
 func TestHTMLRoundTrip(t *testing.T) {
 	fragment := `<p lang="zh">你好 <b>世界</b></p>`
@@ -19,12 +52,33 @@ func TestHTMLRoundTrip(t *testing.T) {
 		t.Fatalf("extractHTMLFragment() = %q, want %q", got, fragment)
 	}
 	if got := extractHTMLFragment([]byte("<b>raw</b>")); got != "<b>raw</b>" {
-		t.Fatalf("raw HTML = %q", got)
+		t.Fatalf("raw HTML = %q, got %q", got, "<b>raw</b>")
+	}
+}
+
+func TestExtractHTMLFragmentHeaderVariants(t *testing.T) {
+	body := "<p>document body</p>"
+	const headFormat = "sTaRtHtMl:\t%010d\r\nEnDhTmL: %010d\r\n"
+	start := len(fmt.Sprintf(headFormat, 0, 0))
+	doc := fmt.Sprintf(headFormat, start, start+len(body)) + body
+	if got := extractHTMLFragment([]byte(doc)); got != body {
+		t.Fatalf("lowercase header fragment = %q, want %q", got, body)
+	}
+
+	const fragmentFormat = "StartHTML:%010d\r\nEndHTML:%010d\r\nStartFragment:%010d\r\nEndFragment:%010d\r\n"
+	docLen := len(fmt.Sprintf(fragmentFormat, 0, 0, 0, 0)) + len(body)
+	// Invalid fragment offsets fall back to the valid full-document range.
+	doc = fmt.Sprintf(fragmentFormat, 0, docLen, 9999, 9999) + body
+	if got := extractHTMLFragment([]byte(doc)); got != doc {
+		t.Fatalf("invalid fragment fallback = %q, want full document %q", got, doc)
+	}
+	if got := extractHTMLFragment([]byte(body + "\x00\x00")); got != body {
+		t.Fatalf("NUL-trimmed fallback = %q, want %q", got, body)
 	}
 }
 
 func TestEncodeDropFilesLayout(t *testing.T) {
-	files := []string{`C:\notes\a.txt`, `C:\文档\报告.docx`}
+	files := []string{`C:\notes\a.txt`, `C:\文档\报告.docx`, `C:\emoji\😀.txt`}
 	data := encodeDropFiles(files)
 	if got := binary.LittleEndian.Uint32(data[0:4]); got != 20 {
 		t.Fatalf("header size = %d, want 20", got)
@@ -49,6 +103,53 @@ func TestEncodeDropFilesLayout(t *testing.T) {
 	}
 	if offset+2 != len(data) || binary.LittleEndian.Uint16(data[offset:offset+2]) != 0 {
 		t.Fatalf("encoded length = %d, consumed %d; want trailing double NUL", len(data), offset)
+	}
+}
+
+func TestUTF16ClipboardEncoding(t *testing.T) {
+	roundTrips := []string{"", "hello", "你好世界", "a😀b", "invalid\xffbyte", "\uFFFD"}
+	for _, text := range roundTrips {
+		raw := encodeUTF16Z(text)
+		units := utf16.Encode([]rune(text))
+		if len(raw) != (len(units)+1)*2 {
+			t.Fatalf("encodeUTF16Z(%q) length = %d, want %d", text, len(raw), (len(units)+1)*2)
+		}
+		for i, unit := range units {
+			if got := binary.LittleEndian.Uint16(raw[i*2:]); got != unit {
+				t.Fatalf("encodeUTF16Z(%q)[%d] = %#x, want %#x", text, i, got, unit)
+			}
+		}
+		if got := decodeUTF16Z(raw); got != string(utf16.Decode(units)) {
+			t.Fatalf("decodeUTF16Z(encodeUTF16Z(%q)) = %q, want %q", text, got, string(utf16.Decode(units)))
+		}
+	}
+
+	cases := [][]uint16{
+		{'h', 'i'},
+		{'你', '好'},
+		{0xD83D, 0xDE00},
+		{0xD800},
+		{0xDC00},
+		{0xD83D, 'a'},
+		{0xD800, 0xDC00},
+		{0xDC00, 0xD83D, 0xDE00},
+	}
+	for _, units := range cases {
+		raw := make([]byte, 0, (len(units)+1)*2)
+		for _, unit := range units {
+			raw = binary.LittleEndian.AppendUint16(raw, unit)
+		}
+		raw = append(raw, 0, 0)
+		want := string(utf16.Decode(units))
+		if got := decodeUTF16Z(raw); got != want {
+			t.Fatalf("decodeUTF16Z(%#v) = %q, want %q", units, got, want)
+		}
+	}
+	if got := decodeUTF16Z([]byte{0x3D, 0xD8, 0x00, 0x00}); got != string(utf8.RuneError) {
+		t.Fatalf("unpaired high surrogate before NUL = %q", got)
+	}
+	if got := decodeUTF16Z([]byte{0}); got != "" {
+		t.Fatalf("single-byte buffer = %q", got)
 	}
 }
 

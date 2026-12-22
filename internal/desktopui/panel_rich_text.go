@@ -3,6 +3,7 @@ package desktopui
 import (
 	"math"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -48,11 +49,52 @@ func (b *richTextBuilder) appendText(text string, style richTextStyle) {
 	if text == "" {
 		return
 	}
-	if n := len(b.runs); n > 0 && b.runs[n-1].Style == style {
-		b.runs[n-1].Text += text
-		return
-	}
 	b.runs = append(b.runs, richTextRun{Text: text, Style: style})
+}
+
+// mergeRuns joins adjacent runs that kept the same style in one linear pass.
+func mergeRuns(runs []richTextRun) []richTextRun {
+	if len(runs) < 2 {
+		return runs
+	}
+	write := 0
+	for i := 0; i < len(runs); {
+		if runs[i].Text == "" {
+			i++
+			continue
+		}
+		style := runs[i].Style
+		end := i + 1
+		count := 1
+		for end < len(runs) {
+			if runs[end].Text == "" {
+				end++
+				continue
+			}
+			if runs[end].Style != style {
+				break
+			}
+			count++
+			end++
+		}
+		if count == 1 {
+			runs[write] = runs[i]
+		} else {
+			size := 0
+			for k := i; k < end; k++ {
+				size += len(runs[k].Text)
+			}
+			var builder strings.Builder
+			builder.Grow(size)
+			for k := i; k < end; k++ {
+				builder.WriteString(runs[k].Text)
+			}
+			runs[write] = richTextRun{Text: builder.String(), Style: style}
+		}
+		write++
+		i = end
+	}
+	return runs[:write]
 }
 
 // write appends text, collapsing whitespace runs and dropping a leading space
@@ -65,7 +107,12 @@ func (b *richTextBuilder) write(text string, style richTextStyle, preserve bool)
 		b.appendText(text, style)
 		return
 	}
+	if !strings.ContainsAny(text, " \t\n\r\f\v") {
+		b.appendText(text, style)
+		return
+	}
 	var out strings.Builder
+	out.Grow(len(text))
 	space := false
 	for _, r := range text {
 		if r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\f' || r == '\v' {
@@ -103,8 +150,8 @@ func (b *richTextBuilder) lastRune() (rune, bool) {
 		if text == "" {
 			continue
 		}
-		runes := []rune(text)
-		return runes[len(runes)-1], true
+		r, _ := utf8.DecodeLastRuneInString(text)
+		return r, true
 	}
 	return 0, false
 }
@@ -159,7 +206,7 @@ func (b *richTextBuilder) finish() []richTextRun {
 		}
 		b.runs = b.runs[:len(b.runs)-1]
 	}
-	return b.runs
+	return mergeRuns(b.runs)
 }
 
 // richSpanStyle is the comparable resolved style used to merge adjacent runs
@@ -180,35 +227,72 @@ type richSpanStyle struct {
 // near-black or near-white neutral ink that would vanish in the current
 // appearance, and background highlights keep readable contrast.
 func richPreviewSpans(format, source string, dark bool, ink, accent core.Color) []core.Span {
+	spans, _ := richPreviewSpansAndText(format, source, dark, ink, accent)
+	return spans
+}
+
+func richPreviewSpansAndText(format, source string, dark bool, ink, accent core.Color) ([]core.Span, string) {
+	normalized := strings.ToLower(strings.TrimSpace(format))
+	if normalized != "html" && normalized != "rtf" {
+		return nil, ""
+	}
+	key := richPreviewSpanKey{format: normalized, source: source, dark: dark, ink: ink, accent: accent}
+	if spans, text, ok := richPreviewSpansCache.get(key); ok {
+		return spans, text
+	}
 	var runs []richTextRun
-	switch strings.ToLower(strings.TrimSpace(format)) {
-	case "html":
+	if normalized == "html" {
 		runs = parseHTMLPreviewRuns(source)
-	case "rtf":
+	} else {
 		runs = parseRTFPreviewRuns(source)
-	default:
+	}
+	spans := resolveRichPreviewSpans(runs, dark, ink, accent)
+	var text strings.Builder
+	for _, span := range spans {
+		text.WriteString(span.Content)
+	}
+	body := text.String()
+	richPreviewSpansCache.put(key, spans, body)
+	return spans, body
+}
+
+func resolveRichPreviewSpans(runs []richTextRun, dark bool, ink, accent core.Color) []core.Span {
+	if len(runs) == 0 {
 		return nil
 	}
-	var merged []richTextRun
-	var mergedStyles []richSpanStyle
-	for _, run := range runs {
-		if run.Text == "" {
+	spans := make([]core.Span, 0, len(runs))
+	for i := 0; i < len(runs); {
+		if runs[i].Text == "" {
+			i++
 			continue
 		}
-		style := richResolveStyle(run.Style, dark, ink, accent)
-		if n := len(merged); n > 0 && mergedStyles[n-1] == style {
-			merged[n-1].Text += run.Text
-			continue
+		style := richResolveStyle(runs[i].Style, dark, ink, accent)
+		end := i + 1
+		var parts []string
+		for end < len(runs) {
+			if runs[end].Text == "" {
+				end++
+				continue
+			}
+			next := richResolveStyle(runs[end].Style, dark, ink, accent)
+			if next != style {
+				break
+			}
+			if parts == nil {
+				parts = []string{runs[i].Text}
+			}
+			parts = append(parts, runs[end].Text)
+			end++
 		}
-		merged = append(merged, richTextRun{Text: run.Text, Style: run.Style})
-		mergedStyles = append(mergedStyles, style)
+		content := runs[i].Text
+		if len(parts) > 0 {
+			content = strings.Join(parts, "")
+		}
+		spans = append(spans, core.Span{Content: content, Style: richCoreStyle(style)})
+		i = end
 	}
-	if len(merged) == 0 {
+	if len(spans) == 0 {
 		return nil
-	}
-	spans := make([]core.Span, 0, len(merged))
-	for i, run := range merged {
-		spans = append(spans, core.Span{Content: run.Text, Style: richCoreStyle(mergedStyles[i])})
 	}
 	return spans
 }
@@ -326,19 +410,30 @@ func richInkNeedsLabel(color core.Color, dark bool) bool {
 }
 
 func richContrast(first, second core.Color) float64 {
-	luminance := func(color core.Color) float64 {
-		red, green, blue := richColorChannels(color)
-		linear := func(value float64) float64 {
-			if value <= 0.03928 {
-				return value / 12.92
-			}
-			return math.Pow((value+0.055)/1.055, 2.4)
-		}
-		return 0.2126*linear(red) + 0.7152*linear(green) + 0.0722*linear(blue)
-	}
-	firstLuminance, secondLuminance := luminance(first), luminance(second)
+	firstLuminance, secondLuminance := richRelativeLuminance(first), richRelativeLuminance(second)
 	if firstLuminance < secondLuminance {
 		firstLuminance, secondLuminance = secondLuminance, firstLuminance
 	}
 	return (firstLuminance + 0.05) / (secondLuminance + 0.05)
+}
+
+func richRelativeLuminance(color core.Color) float64 {
+	return 0.2126*richLinearChannelTable[color>>24&0xff] +
+		0.7152*richLinearChannelTable[color>>16&0xff] +
+		0.0722*richLinearChannelTable[color>>8&0xff]
+}
+
+var richLinearChannelTable = func() [256]float64 {
+	var table [256]float64
+	for value := range table {
+		table[value] = richLinearChannel(float64(value) / 255)
+	}
+	return table
+}()
+
+func richLinearChannel(value float64) float64 {
+	if value <= 0.03928 {
+		return value / 12.92
+	}
+	return math.Pow((value+0.055)/1.055, 2.4)
 }
