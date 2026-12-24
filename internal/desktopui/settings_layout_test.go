@@ -28,7 +28,7 @@ func TestSettingsRowsAndButtonsOmitDecorativeIcons(t *testing.T) {
 		tab  string
 		rows []i18n.Key
 	}{
-		{"general", []i18n.Key{i18n.SettingsAutoStart, i18n.ShellShowTrayIcon, i18n.SettingsOpenClipboard, i18n.SettingsOpenPreference}},
+		{"general", []i18n.Key{i18n.SettingsAutoStart, i18n.SettingsMinimizeOnLogin, i18n.ShellShowTrayIcon, i18n.SettingsOpenClipboard, i18n.SettingsOpenPreference}},
 		{"appearance", []i18n.Key{i18n.SettingsTheme, i18n.SettingsLanguage, i18n.SettingsDensityLevel}},
 		{"clipboard", []i18n.Key{i18n.SettingsMaxText, i18n.SettingsMaxImage, i18n.SettingsSort, i18n.SettingsRetention, i18n.SettingsMaxCount, i18n.SettingsMaxStorage}},
 		{"interaction", []i18n.Key{i18n.SettingsPosition, i18n.SettingsClearFilters, i18n.SettingsScrollTop, i18n.SettingsClickAction, i18n.SettingsCopyThenHide, i18n.SettingsAutoFavorite, i18n.SettingsShowOriginal, i18n.SettingsCopySound, i18n.SettingsPasteSound}},
@@ -81,6 +81,7 @@ func TestSettingsPagesFollowMacOSLayout(t *testing.T) {
 	}, nsgotest.Idiom(core.IdiomDesktop), nsgotest.Size(480, 900))
 
 	app.WaitFor("text:"+i18n.T(i18n.SettingsAutoStart), 2*time.Second)
+	app.WaitFor("text:"+i18n.T(i18n.SettingsMinimizeOnLogin), 2*time.Second)
 	app.WaitFor("text:"+i18n.T(i18n.ShellShowTrayIcon), 2*time.Second)
 	if app.Exists("text:" + i18n.T(i18n.SettingsCopyThenHide)) {
 		t.Fatal("general tab still shows an interaction setting")

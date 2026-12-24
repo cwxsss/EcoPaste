@@ -23,6 +23,7 @@ func boolRow(title, detail, path string, value func() bool, disabled func() bool
 		Control: ui.Switch{
 			Checked:  value,
 			Disabled: disabled,
+			TestID:   "settings-" + strings.ReplaceAll(path, ".", "-"),
 			OnChange: func(on bool) { apply(path, on) },
 		},
 	}
@@ -50,6 +51,9 @@ func generalSettings(cx *core.Scope, state *settingsState, values presentation.S
 			Title: i18n.T(i18n.SettingsStartup),
 			Children: []core.Node{
 				boolRow(i18n.T(i18n.SettingsAutoStart), "", "general.autoStart", func() bool { return values.AutoStart }, disabled, apply),
+				boolRow(i18n.T(i18n.SettingsMinimizeOnLogin), "", "general.minimizeOnLogin", func() bool { return values.MinimizeOnLogin }, func() bool {
+					return disabled() || !values.AutoStart
+				}, apply),
 			},
 		},
 		ui.FormSection{

@@ -253,6 +253,7 @@ const (
 	SettingsAppearanceGroup = Key("settings.general.appearanceGroup")
 	SettingsCopyThenHide    = Key("settings.general.copyThenHide")
 	SettingsAutoStart       = Key("settings.general.autoStart")
+	SettingsMinimizeOnLogin = Key("settings.general.minimizeOnLogin")
 	SettingsMenuBarGroup    = Key("settings.general.menuBar")
 	SettingsTrayIcon        = Key("settings.general.trayIcon")
 	SettingsSort            = Key("settings.general.sort")

@@ -134,6 +134,34 @@ func TestDesktopSettingsAutostartGoesThroughNativeServiceBeforePersisting(t *tes
 	}
 }
 
+func TestDesktopSettingsMinimizeOnLoginPersistsIndependently(t *testing.T) {
+	path := filepath.Join(t.TempDir(), settings.FileName)
+	store, err := settings.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := &desktopSettings{store: store}
+	if !config.Load().MinimizeOnLogin {
+		t.Fatal("minimize on login should default to enabled")
+	}
+	if err := config.Apply("general.autoStart", true); err != nil {
+		t.Fatal(err)
+	}
+	config.onAutoStart = func(bool, func() error) error {
+		t.Fatal("minimize on login should not change the system login item")
+		return nil
+	}
+	if err := config.Apply("general.minimizeOnLogin", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if got := config.Load(); got.MinimizeOnLogin || !got.AutoStart {
+		t.Fatal("startup preferences were not restored independently")
+	}
+}
+
 func TestDesktopSettingsAppliesCaptureAndHistoryLimits(t *testing.T) {
 	store, err := settings.Open(filepath.Join(t.TempDir(), settings.FileName))
 	if err != nil {

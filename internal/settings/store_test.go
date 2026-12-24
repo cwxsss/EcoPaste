@@ -18,6 +18,9 @@ func TestOpenCreatesDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := store.Snapshot()
+	if got.General.AutoStart || !got.General.MinimizeOnLogin {
+		t.Errorf("unexpected startup defaults: %+v", got.General)
+	}
 	if got.Shortcuts.OpenClipboard != "Alt+C" {
 		t.Errorf("open clipboard = %q", got.Shortcuts.OpenClipboard)
 	}
@@ -68,6 +71,9 @@ func TestLoadKeepsDefaultsForMissingFields(t *testing.T) {
 	got := store.Snapshot()
 	if !got.General.AutoStart {
 		t.Error("autoStart not loaded")
+	}
+	if !got.General.MinimizeOnLogin {
+		t.Error("missing minimizeOnLogin should default to true")
 	}
 	if got.Clipboard.Display.Density != DensityStandard {
 		t.Errorf("density default lost: %q", got.Clipboard.Display.Density)

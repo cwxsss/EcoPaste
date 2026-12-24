@@ -195,6 +195,8 @@ func applySettingValue(v presentation.SettingsValues, path string, value any) pr
 	switch path {
 	case "general.autoStart":
 		v.AutoStart = value == true
+	case "general.minimizeOnLogin":
+		v.MinimizeOnLogin = value == true
 	case "general.trayIcon":
 		v.TrayIcon = value == true
 	case "appearance.theme":

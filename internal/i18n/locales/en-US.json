@@ -509,6 +509,7 @@
       "dataDir": "Data Folder",
       "language": "Language",
       "menuBar": "Menu Bar",
+      "minimizeOnLogin": "Start Minimized at Login",
       "position": "Panel Position",
       "shortcuts": "Keyboard Shortcuts",
       "sort": "Sort By",

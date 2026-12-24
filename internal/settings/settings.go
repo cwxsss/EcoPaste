@@ -10,8 +10,9 @@ type Settings struct {
 }
 
 type General struct {
-	AutoStart bool `json:"autoStart"`
-	TrayIcon  bool `json:"trayIcon"`
+	AutoStart       bool `json:"autoStart"`
+	MinimizeOnLogin bool `json:"minimizeOnLogin"`
+	TrayIcon        bool `json:"trayIcon"`
 }
 
 type Appearance struct {
@@ -236,7 +237,7 @@ const (
 // Default returns the published defaults.
 func Default() Settings {
 	return Settings{
-		General:    General{TrayIcon: true},
+		General:    General{MinimizeOnLogin: true, TrayIcon: true},
 		Appearance: Appearance{Theme: ThemeAuto, Language: LanguageAuto},
 		Shortcuts:  Shortcuts{OpenClipboard: "Alt+C", OpenPreference: "Alt+X"},
 		Clipboard: Clipboard{

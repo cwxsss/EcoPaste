@@ -10,6 +10,7 @@ import (
 type SettingsValues struct {
 	TrayIcon               bool
 	AutoStart              bool
+	MinimizeOnLogin        bool
 	Theme                  string
 	Language               string
 	DataDir                string

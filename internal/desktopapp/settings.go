@@ -19,6 +19,7 @@ import (
 // settingPaths maps the paths used by desktopui controls to settings.json keys.
 var settingPaths = map[string][]string{
 	"general.autoStart":           {"general", "autoStart"},
+	"general.minimizeOnLogin":     {"general", "minimizeOnLogin"},
 	"general.trayIcon":            {"general", "trayIcon"},
 	"appearance.theme":            {"appearance", "theme"},
 	"appearance.language":         {"appearance", "language"},
@@ -341,6 +342,7 @@ func settingsValues(snapshot settings.Settings, dataDir string) presentation.Set
 	return presentation.SettingsValues{
 		TrayIcon:               snapshot.General.TrayIcon,
 		AutoStart:              snapshot.General.AutoStart,
+		MinimizeOnLogin:        snapshot.General.MinimizeOnLogin,
 		Theme:                  string(snapshot.Appearance.Theme),
 		Language:               string(snapshot.Appearance.Language),
 		DataDir:                dataDir,

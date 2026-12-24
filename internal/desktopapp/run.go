@@ -13,6 +13,7 @@ import (
 	"github.com/ayangweb/EcoPaste/internal/desktopui"
 	"github.com/ayangweb/EcoPaste/internal/i18n"
 	"github.com/ayangweb/EcoPaste/internal/presentation"
+	"github.com/ayangweb/EcoPaste/internal/settings"
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -35,6 +36,7 @@ type runner struct {
 	theme           string
 	language        string
 	startHidden     bool
+	startup         settings.General
 	placer          *panelPlacer
 	hidePanel       func()
 	showPanel       func()
@@ -63,8 +65,6 @@ func Run() error {
 	if current.closeFunc != nil {
 		defer current.closeFunc()
 	}
-	showSettingsEnv := os.Getenv("ECOPASTE_SHOW_SETTINGS") == "1"
-	showPanelEnv := os.Getenv("ECOPASTE_SHOW_ON_LAUNCH") == "1"
 	options := []nsgo.Option{
 		nsgo.WindowSize(480, 620),
 		nsgo.WindowConstraints(desktop.WindowConstraints{
@@ -256,14 +256,24 @@ func Run() error {
 				}
 			})
 		})
-		switch {
-		case showPanelEnv:
-			showPanel(false)
-		case showSettingsEnv:
-			showSettings()
+		if page := current.initialPage(app); page != "" {
+			navigate(page)
 		}
 	}, options...)
 	return nil
+}
+
+func (r *runner) initialPage(app *core.Scope) string {
+	if os.Getenv("ECOPASTE_SHOW_ON_LAUNCH") == "1" {
+		return desktopui.PageHistory
+	}
+	if os.Getenv("ECOPASTE_SHOW_SETTINGS") == "1" {
+		return desktopui.PageSettings
+	}
+	if r.startup.AutoStart && !r.startup.MinimizeOnLogin && desktop.LaunchedAtLogin(app) {
+		return desktopui.PageSettings
+	}
+	return ""
 }
 
 // openFolder asks the system file manager to open path through NSGo's

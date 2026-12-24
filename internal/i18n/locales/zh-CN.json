@@ -509,6 +509,7 @@
       "dataDir": "数据目录",
       "language": "语言",
       "menuBar": "菜单栏",
+      "minimizeOnLogin": "登录后自动最小化",
       "position": "面板位置",
       "shortcuts": "快捷键",
       "sort": "排序方式",
