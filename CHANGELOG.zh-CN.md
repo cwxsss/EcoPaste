@@ -1,5 +1,11 @@
 # 更新日志
 
+## [2.0.3](https://github.com/cwxsss/EcoPaste/releases/tag/windows-v2.0.3) (2026-12-24)
+
+### ✨ 新功能
+
+* Windows 版新增“登录后自动最小化”选项，默认开启。登录时自动启动 EcoPaste 后会在后台运行，关闭此选项则显示设置窗口。 ([a4639634](https://github.com/cwxsss/EcoPaste/commit/a46396349cd4b3fa9d93b69bf6c7d92529e63f4c))
+
 ## [2.0.2](https://github.com/cwxsss/EcoPaste/releases/tag/windows-v2.0.2) (2026-12-22)
 
 ### ✨ 新功能

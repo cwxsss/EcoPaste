@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.0.3](https://github.com/cwxsss/EcoPaste/releases/tag/windows-v2.0.3) (2026-12-24)
+
+### ✨ Features
+
+* Choose whether EcoPaste runs in the background or shows Settings when Windows starts it at login. Start Minimized at Login is on by default. ([a4639634](https://github.com/cwxsss/EcoPaste/commit/a46396349cd4b3fa9d93b69bf6c7d92529e63f4c))
+
 ## [2.0.2](https://github.com/cwxsss/EcoPaste/releases/tag/windows-v2.0.2) (2026-12-22)
 
 ### ✨ Features
