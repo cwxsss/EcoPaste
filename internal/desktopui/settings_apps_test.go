@@ -1,6 +1,7 @@
 package desktopui
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -40,11 +41,6 @@ func TestSettingsSourceAppsRulesPopoverCombinesRules(t *testing.T) {
 			return
 		}
 		applied <- selection
-		for i := range settingsModel.values.Apps {
-			if settingsModel.values.Apps[i].ID == selection.ID {
-				settingsModel.values.Apps[i].Mode = selection.Mode
-			}
-		}
 	}
 	var app *nsgotest.App
 	model := Model{Settings: settingsModel, Version: "2.0.0"}
@@ -79,15 +75,12 @@ func TestSettingsSourceAppsRulesPopoverCombinesRules(t *testing.T) {
 	wantSummary := i18n.Tf(i18n.SettingsAppRuleCount, 2)
 	app.WaitFor("id:settings-app-rules-0 >> text:"+wantSummary, 2*time.Second)
 
-	want := sourceapp.ModeCopyPlain | sourceapp.ModePastePlain
-	for i := 0; i < 3; i++ {
-		select {
-		case selection := <-applied:
-			if i == 2 && (selection.ID != `C:\Apps\Notepad.exe` || selection.Name != "Notepad" || selection.Mode != want) {
-				t.Fatalf("last selection = %+v, want Notepad mode %v", selection, want)
-			}
-		case <-time.After(time.Second):
-			t.Fatalf("source app selection %d was not applied", i)
+	want := []sourceapp.Mode{sourceapp.ModeAllowed, sourceapp.ModeCopyPlain, sourceapp.ModeCopyPlain | sourceapp.ModePastePlain}
+	app.WaitUntil(2*time.Second, func() bool { return len(applied) >= len(want) })
+	for i, mode := range want {
+		selection := <-applied
+		if selection.ID != `C:\Apps\Notepad.exe` || selection.Name != "Notepad" || selection.Mode != mode {
+			t.Fatalf("selection %d = %+v, want Notepad mode %v", i, selection, mode)
 		}
 	}
 	if len(applied) != 0 {
@@ -98,4 +91,68 @@ func TestSettingsSourceAppsRulesPopoverCombinesRules(t *testing.T) {
 			t.Fatalf("unexpected applied path %q", path)
 		}
 	}
+}
+
+func TestSourceAppEditPreservesLoadedSnapshot(t *testing.T) {
+	initial := presentation.SettingsValues{Apps: []presentation.SettingsApp{
+		{ID: "editor", Mode: sourceapp.ModeAllowed},
+	}}
+	next := applySettingValue(initial, presentation.SourceAppModePath,
+		presentation.SettingsAppSelection{ID: "editor", Mode: sourceapp.ModeCopyPlain})
+	if next.Apps[0].Mode != sourceapp.ModeCopyPlain || initial.Apps[0].Mode != sourceapp.ModeAllowed {
+		t.Fatal("editing the UI must not change the loaded snapshot before the save succeeds")
+	}
+}
+
+type delayedRuleSettings struct {
+	*fakeSettings
+	started chan sourceapp.Mode
+	result  chan error
+}
+
+func (m *delayedRuleSettings) Apply(path string, value any) error {
+	if path != presentation.SourceAppModePath {
+		return errors.New("unexpected setting")
+	}
+	m.started <- value.(presentation.SettingsAppSelection).Mode
+	return <-m.result
+}
+
+func TestSourceAppRulesKeepClickOrderAndRollbackFailedSave(t *testing.T) {
+	m := &delayedRuleSettings{
+		fakeSettings: &fakeSettings{values: presentation.SettingsValues{
+			Apps: []presentation.SettingsApp{{ID: "editor", Name: "Editor", Mode: sourceapp.ModeAllowed}},
+		}},
+		started: make(chan sourceapp.Mode, 3),
+		result:  make(chan error, 3),
+	}
+	defer close(m.result)
+	app := nsgotest.Start(t, SettingsWindow(Model{Settings: m}),
+		nsgotest.Idiom(core.IdiomDesktop), nsgotest.Size(480, 900))
+	app.Press("id:settings-tab-clipboard")
+	app.WaitFor("text:Editor", 2*time.Second)
+	app.Press("id:settings-app-rules-0")
+	waitRuleCheckbox(t, app, "settings-app-rule-0-copyPlain", false, false)
+	app.Press("id:settings-app-rule-0-copyPlain")
+	app.WaitUntil(2*time.Second, func() bool { return len(m.started) > 0 })
+	if mode := <-m.started; mode != sourceapp.ModeCopyPlain {
+		t.Fatalf("first save = %v", mode)
+	}
+	waitRuleCheckbox(t, app, "settings-app-rule-0-copyPlain", true, false)
+	app.Press("id:settings-app-rule-0-pastePlain")
+	waitRuleCheckbox(t, app, "settings-app-rule-0-pastePlain", true, false)
+	select {
+	case mode := <-m.started:
+		t.Fatalf("second save %v started while the first was still pending", mode)
+	case <-time.After(50 * time.Millisecond):
+	}
+	m.result <- nil
+	app.WaitUntil(2*time.Second, func() bool { return len(m.started) > 0 })
+	if mode := <-m.started; mode != sourceapp.ModeCopyPlain|sourceapp.ModePastePlain {
+		t.Fatalf("second save lost a rule: %v", mode)
+	}
+	m.result <- errors.New("save failed")
+	waitSettingsToast(t, app, settingsApplyNoticeID, i18n.T(i18n.NoticeSettingsFailed))
+	waitRuleCheckbox(t, app, "settings-app-rule-0-copyPlain", true, false)
+	waitRuleCheckbox(t, app, "settings-app-rule-0-pastePlain", false, false)
 }

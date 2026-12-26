@@ -2,6 +2,7 @@ package desktopui
 
 import (
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/ayangweb/EcoPaste/internal/i18n"
@@ -26,6 +27,8 @@ type settingsState struct {
 	pageHeight    float64
 
 	appRulesOpen      *core.Signal[string]
+	appRuleWrites     map[string]*appRuleQueue
+	appRuleRevision   uint64
 	shortcutTarget    *core.Signal[string]
 	shortcutPreview   *core.Signal[string]
 	shortcutRefs      map[string]*core.Ref
@@ -73,6 +76,7 @@ func newSettingsState(cx *core.Scope, model Model) *settingsState {
 		pageFade:            pageFade,
 		pageFadeStyle:       &core.AnimatedStyle{Opacity: pageFade},
 		appRulesOpen:        core.NewSignal(cx, ""),
+		appRuleWrites:       make(map[string]*appRuleQueue),
 		backupBusy:          core.NewSignal(cx, false),
 		backupPasswordOpen:  core.NewSignal(cx, false),
 		backupPasswordValue: core.NewSignal(cx, ""),
@@ -160,6 +164,10 @@ func (s *settingsState) apply(path string, value any) {
 	if s.readOnly || s.model == nil || s.post == nil {
 		return
 	}
+	if selection, ok := value.(presentation.SettingsAppSelection); ok && path == presentation.SourceAppModePath {
+		s.applySourceAppMode(selection)
+		return
+	}
 	// Update locally first: an appearance change rebuilds the window scope, which
 	// can drop a scope-bound completion post and leave the field showing the old value.
 	s.values.Update(func(v presentation.SettingsValues) presentation.SettingsValues {
@@ -179,7 +187,7 @@ func (s *settingsState) apply(path string, value any) {
 			if err != nil {
 				slog.Error("apply desktop setting", "module", "desktopui.settings", "setting", path, "error", err)
 				s.notices.notify(settingsApplyNoticeID, noticeFailure, i18n.T(i18n.NoticeSettingsFailed), err.Error())
-				s.values.Set(s.model.Load())
+				s.replaceSettings(s.model.Load())
 				return
 			}
 			s.notices.dismiss(settingsApplyNoticeID)
@@ -271,6 +279,7 @@ func applySettingValue(v presentation.SettingsValues, path string, value any) pr
 		if selection, ok := value.(presentation.SettingsAppSelection); ok {
 			for i := range v.Apps {
 				if v.Apps[i].ID == selection.ID {
+					v.Apps = slices.Clone(v.Apps)
 					v.Apps[i].Mode = selection.Mode
 					break
 				}
@@ -291,15 +300,26 @@ func (s *settingsState) refresh() {
 	}
 	revision := s.webdavRevision
 	saving := len(s.webdavWrites) > 0
+	ruleRevision := s.appRuleRevision
 	go func() {
 		values := s.model.Load()
 		s.post(func() {
 			if saving || revision != s.webdavRevision {
 				values.WebDAV = s.values.Get().WebDAV
 			}
-			s.values.Set(values)
+			if ruleRevision != s.appRuleRevision {
+				values.Apps = s.values.Get().Apps
+			}
+			s.replaceSettings(values)
 		})
 	}()
+}
+
+func (s *settingsState) replaceSettings(values presentation.SettingsValues) {
+	for _, queue := range s.appRuleWrites {
+		values = applySettingValue(values, presentation.SourceAppModePath, queue.pending[len(queue.pending)-1])
+	}
+	s.values.Set(values)
 }
 
 func (s *settingsState) openDataDir() {

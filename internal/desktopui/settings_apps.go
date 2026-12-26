@@ -26,6 +26,61 @@ var settingsAppRules = [...]struct {
 	{sourceapp.ModeBlockWake, i18n.SettingsAppModeBlockWake, i18n.SettingsAppRuleBlockWakeHelp},
 }
 
+// Each edit contains the complete rule set for one app. Keep the last
+// confirmed mode so a failed save never rolls back a newer selection.
+type appRuleQueue struct {
+	confirmed sourceapp.Mode
+	pending   []presentation.SettingsAppSelection
+}
+
+func (s *settingsState) applySourceAppMode(selection presentation.SettingsAppSelection) {
+	values := s.values.Get()
+	queue := s.appRuleWrites[selection.ID]
+	if queue == nil {
+		for _, app := range values.Apps {
+			if app.ID == selection.ID {
+				queue = &appRuleQueue{confirmed: app.Mode}
+				s.appRuleWrites[selection.ID] = queue
+				break
+			}
+		}
+		if queue == nil {
+			return
+		}
+	}
+	queue.pending = append(queue.pending, selection)
+	s.values.Set(applySettingValue(values, presentation.SourceAppModePath, selection))
+	if len(queue.pending) == 1 {
+		s.saveNextAppRule(queue)
+	}
+}
+
+func (s *settingsState) saveNextAppRule(queue *appRuleQueue) {
+	selection := queue.pending[0]
+	go func() {
+		err := s.model.Apply(presentation.SourceAppModePath, selection)
+		s.post(func() {
+			s.appRuleRevision++
+			queue.pending = queue.pending[1:]
+			if err == nil {
+				queue.confirmed = selection.Mode
+			}
+			if len(queue.pending) > 0 {
+				s.saveNextAppRule(queue)
+				return
+			}
+			delete(s.appRuleWrites, selection.ID)
+			if err != nil {
+				selection.Mode = queue.confirmed
+				s.values.Set(applySettingValue(s.values.Get(), presentation.SourceAppModePath, selection))
+				s.notices.notify(settingsApplyNoticeID, noticeFailure, i18n.T(i18n.NoticeSettingsFailed), err.Error())
+				return
+			}
+			s.notices.dismiss(settingsApplyNoticeID)
+		})
+	}()
+}
+
 func settingsAppModeText(mode sourceapp.Mode) (summary, detail string) {
 	var labels []string
 	for _, rule := range settingsAppRules {
