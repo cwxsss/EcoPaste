@@ -1,5 +1,13 @@
 # 更新日志
 
+## [2.0.4](https://github.com/cwxsss/EcoPaste/releases/tag/windows-v2.0.4) (2026-12-26)
+
+### 🐛 问题修复
+
+* 修复复制或粘贴后 Windows 剪贴板可能一直被占用的问题。 ([3a1a9d1f](https://github.com/cwxsss/EcoPaste/commit/3a1a9d1ff56f33ab7dba0dee658051b5f07b0a4e))
+* 关闭双击操作后，单击即可立即复制或粘贴。修复面板弹窗偶尔无法点击的问题。 ([625e52c5](https://github.com/cwxsss/EcoPaste/commit/625e52c5c651c653804b086c3f099754453e9da5), [5b7f795e](https://github.com/cwxsss/EcoPaste/commit/5b7f795ec18cbb79293257d54b735cf4902a1431))
+* 连续修改同一来源应用的采集规则时，按操作顺序保存，避免较早的设置覆盖最新选择。 ([6e8122bc](https://github.com/cwxsss/EcoPaste/commit/6e8122bc381fda42a48423af486c5d71d0129c73))
+
 ## [2.0.3](https://github.com/cwxsss/EcoPaste/releases/tag/windows-v2.0.3) (2026-12-24)
 
 ### ✨ 新功能

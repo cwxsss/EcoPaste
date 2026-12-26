@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.0.4](https://github.com/cwxsss/EcoPaste/releases/tag/windows-v2.0.4) (2026-12-26)
+
+### 🐛 Bug Fixes
+
+* Fix an issue that could leave the Windows clipboard locked after a copy or paste. ([3a1a9d1f](https://github.com/cwxsss/EcoPaste/commit/3a1a9d1ff56f33ab7dba0dee658051b5f07b0a4e))
+* Copy or paste immediately on a single click when double-click actions are off, and keep panel dialogs responsive to clicks. ([625e52c5](https://github.com/cwxsss/EcoPaste/commit/625e52c5c651c653804b086c3f099754453e9da5), [5b7f795e](https://github.com/cwxsss/EcoPaste/commit/5b7f795ec18cbb79293257d54b735cf4902a1431))
+* Save rapid changes to the same app’s capture rules in the order you make them. ([6e8122bc](https://github.com/cwxsss/EcoPaste/commit/6e8122bc381fda42a48423af486c5d71d0129c73))
+
 ## [2.0.3](https://github.com/cwxsss/EcoPaste/releases/tag/windows-v2.0.3) (2026-12-24)
 
 ### ✨ Features
