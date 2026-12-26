@@ -211,3 +211,16 @@ internal/native/linux/   # Linux 原生叶子层（后续需要时添加）
 - “通用 → 启动”中的“登录后自动最小化”对应 `general.minimizeOnLogin`，默认开启。关闭“登录时启动”会禁用该控件并保留选择。修改最小化偏好不修改系统登录项。
 - 沿用 `nsgo.StartHidden()` 避免登录时闪窗。开启登录启动、关闭自动最小化且 `desktop.LaunchedAtLogin(app)` 确认本次为登录启动时，显示设置窗口。手动冷启动继续后台运行，再次打开仍可唤起设置。开发环境显式请求打开面板或设置的优先级不变。
 - `TestInitialPageOnLogin` 使用 NSGo 模拟启动来源，设置测试覆盖新配置、缺省字段和关闭后的回读。真实 Windows 注销再登录时，仍需分别检查两种偏好下的窗口可见性。
+
+### Windows 剪贴板和面板修复（2026-12-26）
+
+- 从 [#1542](https://github.com/ayangweb/EcoPaste/pull/1542) 移植 Win32 读写部分。仅在打开、访问和关闭剪贴板期间固定系统线程，保留原有图片转换、文件列表和自写抑制路径。未引入同一提交中的通用设置队列，保留本分支 WebDAV 的提交顺序和失败处理。
+- 从 [#1541](https://github.com/ayangweb/EcoPaste/pull/1541) 移植列表区域命中检测。空状态也属于可拖动的列表区域，最上层的确认框、备注编辑、筛选菜单、分组输入和快捷键帮助保留点击。
+- 从 [#1549](https://github.com/ayangweb/EcoPaste/pull/1549) 移植共享桌面面板的单击处理。单击复制或粘贴直接执行。仅在同时启用两种点击动作时保留双击判定窗口，不改粘贴前的目标窗口焦点恢复时序。macOS 原生实现保持不变。
+- `TestClipboardOwnerThreadAndReleaseOnError` 在移除线程锁的隔离副本上检测到线程切换，修复后验证异常返回仍能重新打开。实际剪贴板含非文本格式时，`TestClipboardRoundTrip` 主动跳过。面板的 `TestPanelBlankDragYieldsTo*` 和 `TestPanelSingleAndDoubleClickActions` 在修复前失败，修复后通过。真机验收见功能清单 N-14、N-15。
+
+### Windows 更新检查与来源应用规则并发修复（2026-12-26）
+
+- 关于页按钮与外部更新请求都在 UI 线程读取 NSGo 更新状态。开发版保留提示，正式版沿用 Windows 宿主调度的 WinSparkle 检查，未修改更新源和签名配置。
+- 规则编辑复制应用列表，避免修改已加载的快照。同一应用按点击顺序在后台保存完整规则组合。后续选择已排队时继续保存，最后一次失败时只恢复该应用最后成功保存的组合。刷新设置时保留待保存的选择，过期的异步加载结果不能覆盖已完成的规则编辑。WebDAV 保留独立写入队列。
+- `TestWindowsAbout*` 覆盖正式版、开发版与更新器回退提示。`TestSourceAppEditPreservesLoadedSnapshot` 和 `TestSourceAppRulesKeepClickOrderAndRollbackFailedSave` 在修复前分别复现快照被改写和保存重叠。修复后与来源应用弹窗组合规则、托盘入口、WebDAV 设置测试一起连续通过三轮竞态检测。

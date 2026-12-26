@@ -2,7 +2,14 @@
 
 > 本文件记录依赖升级的依据与结论，按 `AGENTS.md` §4.1 对 NSGo 新 API/新特性做官方能力评估。
 > 当前版本：**NSGo v0.6.0**（2026-12-12 完成升级）。此前的升级记录保留在下方，便于追溯版本与验证依据。
-> 最近评估：2026-12-19 评估 NSGo v0.7.0 与直接依赖更新，结论为暂不升级，依据见下方“NSGo v0.7.0 能力评估”。
+> 最近评估：2026-12-26 复核 Windows 分支，保留 NSGo v0.6.0，更新器迁移单独安排。
+
+## 2026-12-26 · Windows 分支复核 v0.7.0
+
+- Windows x64、Go 1.27.5 下通过独立 `-modfile` 试用 v0.7.0。桌面应用和界面包均可编译，`internal/desktopapp` 测试通过。单独运行 `go test -count=1 -v ./internal/desktopui`（使用试验 modfile）时，167 项顶层测试通过、16 项失败，涉及菜单、预览定位、焦点、列表滚动与设置等。新加的单击和弹窗命中测试均通过。v0.6.0 也曾出现受运行时序影响的失败，单独运行 `task verify` 通过。不能将 16 项全部归因于框架变更，正式升级前需逐项对照。未用 v0.7.0 打包或实测客户端更新。
+- [NSGo v0.7.0 正式版](https://github.com/nsgo-dev/nsgo/releases/tag/v0.7.0) 改进了透明窗口的局部重绘、D3D/D2D 设备恢复、输入法组合与候选窗。Windows 面板可从中受益，实际性能和输入体验需真机对照。v0.6.0 已提供本轮所需的 `core.Ref.HitTest`，剪贴板线程归属和单击计时也不依赖框架升级。
+- [官方 EcoPaste 升级提交](https://github.com/ayangweb/EcoPaste/commit/bb01caaa0f7e131cf7fc8d80e3d304fbdc9fc21d) 同步调整了更新器和发布流程。本分支的 `cmd/ecopaste/nsgo.yaml` 指向 `cwxsss/EcoPaste`，`internal/desktopapp/windows_update.go` 的托盘及关于页由 WinSparkle 处理更新。不能直接覆盖为官方仓库配置。
+- 单独升级时先盘点依赖、CLI 与 CI，保留本仓库的更新源和现有签名身份。对既有客户端保留 appcast 分发，在隔离发布目录验证 `legacy_appcasts`、签名清单 `nsgo-update.yaml`、更新说明和安装包，运行 `nsgo publish preflight updates cmd/ecopaste`。验证旧客户端能发现新版、新版能继续检查本仓库更新，并回归透明双窗、中文输入、Win+V、粘贴焦点和登录启动。完成 Windows 与 macOS 构建及真机验证后再合入框架升级。
 
 ## 2026-12-19 · NSGo v0.7.0 能力评估（暂不升级）
 

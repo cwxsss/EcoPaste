@@ -282,6 +282,9 @@
 | N-11 | Windows 构建/发布 | `.github/workflows/*` Windows job | 保留参考 | 平台适配阶段重写 |
 | N-12 | Linux 支持 | 当前无实现 | 不新增 | 未来单独立项 |
 | N-13 | Windows WebDAV 连接与同步 | `internal/desktopui`、`internal/webdav` | 已通过设置页与模拟服务回归 | 真实连接及备份验证见 [Windows 适配记录](25-cross-platform-adaptation.md)，鸿蒙双向互通另做真机验收 |
+| N-14 | Windows 剪贴板线程归属 | `internal/native/windows` | 迁移中，线程切换与错误释放测试通过 | 需用图片和文件连续跨应用复制，确认其他应用能再次打开剪贴板 |
+| N-15 | 面板浮层点击和单击响应 | `internal/desktopui` | 迁移中，已通过 NSGo 无界面交互测试 | 真机检查浮层按钮、空白拖动、单击立即执行与双击不重复 |
+| N-16 | Windows 更新检查和来源应用规则 | `internal/desktopui`、`internal/desktopapp` | 已通过更新入口、连续编辑、保存失败回退的专项竞态检测 | 正式版更新窗口与跨应用规则效果待真机复验 |
 
 ## 11. 性能与资源生命周期复核（2026-11-21）
 
