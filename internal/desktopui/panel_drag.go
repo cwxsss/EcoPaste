@@ -44,10 +44,8 @@ func (s *panelState) finishRowDrag(op core.DragOperation) {
 // the list's trailing edge; presses there keep scrolling instead of dragging.
 const historyListScrollbarInset = 10
 
-// blankListDragAt reports whether a point in the main window's points lands on
-// the history list background rather than on a row card or its scrollbar.
-// macOS starts a panel drag from the table's empty area and row spacing too,
-// while NSGo's scroll view owns presses across the whole list.
+// Native window dragging intercepts presses before NSGo dispatches them.
+// Check the topmost hit so that dialogs and menus over blank space keep clicks.
 func (s *panelState) blankListDragAt(x, y float64) bool {
 	if s == nil || s.listAreaRef == nil {
 		return false
@@ -77,5 +75,6 @@ func (s *panelState) blankListDragAt(x, y float64) bool {
 			return false
 		}
 	}
-	return true
+	_, hit := s.listAreaRef.HitTest(core.Point{X: core.Points(x), Y: core.Points(y)})
+	return hit
 }
