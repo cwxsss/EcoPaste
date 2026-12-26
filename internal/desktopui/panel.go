@@ -10,8 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// singleClickDelay is the double-click window a single click waits through, so
-// a second click cancels it and runs only the double-click action.
+// Only a competing double-click action needs time to cancel a single click.
 const singleClickDelay = 500 * time.Millisecond
 
 // Panel chrome geometry follows the macOS panel's two windows: a 420x42
@@ -237,7 +236,12 @@ func (s *panelState) clickRow(id string, clicks int) {
 			s.runClickAction(id, behavior.Paste)
 		}
 	case clicks == 1 && behavior.SingleClick:
-		s.scheduleClickAction(id, behavior.Paste)
+		if behavior.DoubleClick {
+			s.scheduleClickAction(id, behavior.Paste)
+			return
+		}
+		s.cancelPendingClick()
+		s.runClickAction(id, behavior.Paste)
 	default:
 		s.cancelPendingClick()
 	}
