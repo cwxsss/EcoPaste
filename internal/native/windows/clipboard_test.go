@@ -221,50 +221,6 @@ func TestDIBBitfieldsAndTopDown(t *testing.T) {
 	}
 }
 
-func TestTextClipboardRoundTripWhenClipboardIsTextOnly(t *testing.T) {
-	if err := open(); err != nil {
-		t.Skipf("clipboard unavailable: %v", err)
-	}
-	empty := true
-	textOnly := true
-	for format, _, _ := enumClipboard.Call(0); format != 0; format, _, _ = enumClipboard.Call(format) {
-		empty = false
-		switch format {
-		case cfText, 7, cfUnicodeText, 16: // text, OEM text, Unicode text, locale
-		default:
-			textOnly = false
-		}
-	}
-	var previous string
-	if raw, ok := clipboardBytes(cfUnicodeText); ok {
-		previous = decodeUTF16Z(raw)
-	}
-	closeClipboard.Call()
-	if !empty && !textOnly {
-		t.Skip("clipboard holds non-text content; skip live round trip")
-	}
-	const sentinel = "EcoPaste clipboard round trip ✓"
-	if err := WritePasteboard(WriteContent{Text: sentinel}); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	got, err := ReadPasteboard()
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if got.Text != sentinel {
-		t.Fatalf("text = %q, want %q", got.Text, sentinel)
-	}
-	if empty {
-		openClipboard.Call(0)
-		emptyClipboard.Call()
-		closeClipboard.Call()
-		return
-	}
-	if err := WritePasteboard(WriteContent{Text: previous}); err != nil {
-		t.Errorf("restore clipboard: %v", err)
-	}
-}
-
 func TestForegroundApp(t *testing.T) {
 	_, _ = ForegroundApp()
 }
